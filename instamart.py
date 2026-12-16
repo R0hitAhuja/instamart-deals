@@ -250,6 +250,16 @@ class BrowserClient:
         ctx = self._browser.new_context(
             user_agent='Mozilla/5.0 (Windows NT 10.0; Win64; x64) AppleWebKit/537.36 (KHTML, like Gecko) Chrome/128.0.0.0 Safari/537.36 Edg/128.0.0.0'
         )
+        # The delivery location. Without it Instamart serves its default (Bengaluru) catalogue and prices whatever
+        # storeId is asked for (17 Dec 2026). The site keeps it in this plain cookie, URL-encoded JSON.
+        lat, lng, addr = os.getenv("IM_LAT"), os.getenv("IM_LNG"), os.getenv("IM_ADDRESS", "")
+        if lat and lng:
+            loc = {"address": addr, "lat": float(lat), "lng": float(lng), "id": "", "annotation": addr, "name": ""}
+            ctx.add_cookies([{"name": "userLocation", "value": up.quote(json.dumps(loc, separators=(",", ":"))),
+                              "domain": "instamart.in", "path": "/"}])
+            slog.info("im_location_set", lat=round(float(lat), 3), lng=round(float(lng), 3))
+        else:
+            slog.warn("im_location_missing", why="IM_LAT/IM_LNG not set: Instamart will use its default city")
         self._page = ctx.new_page()
         slog.info("im_browser_navigating", url=ORIGIN)
         try:
@@ -491,7 +501,7 @@ def fetch_all(client: Client, sid: str, pages: int = PAGES, categories=None, on_
     failed = []
     if report is not None:  # 15 Dec 2026: for the live progress card
         report["categories_total"] = len(categories)
-    queue, retried = list(enumerate(categories, 1)), set()
+    queue, retried, served_logged = list(enumerate(categories, 1)), set(), False
     while queue:
         ci, (cat, tt) = queue.pop(0)
         if report is not None:
@@ -508,6 +518,14 @@ def fetch_all(client: Client, sid: str, pages: int = PAGES, categories=None, on_
             slog.warn("im_category_failed", category=cat)
             failed.append(cat)
             continue
+        if not served_logged:
+            served_logged = True
+            m = re.search(r"latitude=(-?[\d.]+)&longitude=(-?[\d.]+)", json.dumps(data))
+            want = os.getenv("IM_LAT"), os.getenv("IM_LNG")
+            if m:
+                far = all(want) and (abs(float(m.group(1)) - float(want[0])) > 0.2 or abs(float(m.group(2)) - float(want[1])) > 0.2)
+                (slog.warn if far else slog.info)("im_served_location", lat=round(float(m.group(1)), 3),
+                                                  lng=round(float(m.group(2)), 3), wrong_city=far)
         subs = subcategories(data)
         if not subs:
             slog.warn("im_no_subcategories", category=cat, reply=str(data)[:120])

@@ -8,7 +8,8 @@
 # To stop the chain: set the repo variable IM_CHAIN = off (or cancel a run while its last job is waiting).
 #
 # Repo settings needed (Settings -> Secrets and variables -> Actions):
-#   Secrets:   IN_TELEGRAM_BOT_TOKEN, IN_TELEGRAM_CHAT_ID, IM_STORE_ID, IM_PINCODE
+#   Secrets:   IN_TELEGRAM_BOT_TOKEN, IN_TELEGRAM_CHAT_ID, IM_STORE_ID, IM_PINCODE,
+#              IM_LAT, IM_LNG, IM_ADDRESS (the delivery location; without it Instamart serves Bengaluru)
 #   Variables: IM_MODE = send   (leave unset to log only, nothing sent to Telegram)
 name: Instamart scan
 
@@ -44,6 +45,9 @@ jobs:
       IM_MODE: ${{ vars.IM_MODE || 'log' }}
       IM_STORE_ID: ${{ secrets.IM_STORE_ID }}
       IM_PINCODE: ${{ secrets.IM_PINCODE }}
+      IM_LAT: ${{ secrets.IM_LAT }}
+      IM_LNG: ${{ secrets.IM_LNG }}
+      IM_ADDRESS: ${{ secrets.IM_ADDRESS }}
       IN_TELEGRAM_BOT_TOKEN: ${{ secrets.IN_TELEGRAM_BOT_TOKEN }}
       IN_TELEGRAM_CHAT_ID: ${{ secrets.IN_TELEGRAM_CHAT_ID }}
     steps:
