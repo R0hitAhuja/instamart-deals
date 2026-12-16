@@ -40,11 +40,22 @@ def main() -> None:
     cats = WORKERS[worker] if worker else None
     label = worker or "all"
     instamart.slog.info("start", worker=label, categories=len(cats) if cats else "all",
-                        alert_pct=instamart.ALERT_PCT, gap_s=instamart.GAP_S, mode=instamart.MODE, where="github")
+                        alert_pct=instamart.ALERT_PCT, gap_s=instamart.GAP_S, mode=instamart.MODE, where="github",
+                        use_browser=instamart.USE_BROWSER)
+
+    # Use Playwright browser client on GitHub, curl_cffi locally
+    if instamart.USE_BROWSER:
+        client = instamart.BrowserClient(gap_s=instamart.GAP_S)
+    else:
+        client = instamart.Client(gap_s=instamart.GAP_S)
 
     db_path = os.getenv("DB_PATH", str(instamart.BASE / "data" / "instamart.db"))
     db = instamart.db_open(db_path)
-    stats = instamart.run_once(db, fetch=lambda client, sid, **kw: instamart.fetch_all(client, sid, categories=cats, **kw))
+    try:
+        stats = instamart.run_once(db, client=client,
+                                   fetch=lambda c, sid, **kw: instamart.fetch_all(c, sid, categories=cats, **kw))
+    finally:
+        client.close()
     db.close()
     print(f"worker={label} items={stats.get('items')} sent={stats.get('sent')} throttled={stats.get('throttled')} "
           f"error={stats.get('error') or '-'}")

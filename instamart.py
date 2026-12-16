@@ -25,6 +25,9 @@ from pathlib import Path
 
 import logger as slog
 
+# Playwright is used on GitHub Actions (USE_BROWSER=true); curl_cffi is the fallback for local runs.
+USE_BROWSER = os.getenv("USE_BROWSER", "").lower() in ("true", "1", "yes")
+
 BASE = Path(__file__).resolve().parent
 ORIGIN = "https://instamart.in"
 BUILD = os.getenv("IM_BUILD", "2.393.0")
@@ -48,7 +51,7 @@ MAX_CONSEC_429 = 6
 # 16 Dec 2026 GitHub fresh worker: at 3s gap one 429 a minute, always 1 in a row, so a short wait is enough.
 BACKOFF_S = float(os.getenv("IM_BACKOFF_S", "15"))
 
-# Rotate browser identities so Swiggy's fingerprinting sees different TLS/HTTP2 signatures each pass and after throttles.
+# curl_cffi identities (local fallback only)
 _IDENTITIES = [
     "chrome152", "safari270", "firefox155", "edge101", "chrome131",
     "safari184", "firefox147", "chrome146", "safari180", "chrome136",
@@ -194,9 +197,129 @@ def _new_session(ident: str | None = None):
     return cr.Session(impersonate=ident), ident
 
 
+# JavaScript executed inside the browser page to make API calls.
+# Runs fetch() from within the real browser session, carrying cookies and WAF tokens automatically.
+_BROWSER_FETCH_JS = """
+async ([method, url, bodyStr, matcherVal, buildVer]) => {
+    const headers = {
+        'accept': '*/*',
+        'content-type': 'application/json',
+        'matcher': matcherVal,
+        'x-build-version': buildVer
+    };
+    const opts = { method, headers, credentials: 'include' };
+    if (bodyStr) opts.body = bodyStr;
+    try {
+        const res = await fetch(url, opts);
+        const text = await res.text();
+        return { status: res.status, text, ok: true };
+    } catch (e) {
+        return { status: 0, text: e.message || String(e), ok: false };
+    }
+}
+"""
+
+
+class BrowserClient:
+    """Playwright-backed client: navigates to instamart.in first to pick up session cookies and WAF tokens,
+    then runs all API calls inside the browser via page.evaluate(fetch). Sub-second pacing
+    because requests come from a real browser session."""
+
+    def __init__(self, gap_s: float = GAP_S, sleep=time.sleep):
+        self.gap = gap_s
+        self.sleep = sleep
+        self.stats = {"requests": 0, "ok": 0, "throttled": 0, "errors": 0}
+        self.consec = 0
+        self.last = 0.0
+        self._pw = None
+        self._browser = None
+        self._page = None
+
+    def _ensure_browser(self):
+        if self._page is not None:
+            return
+        from playwright.sync_api import sync_playwright
+        self._pw = sync_playwright().start()
+        self._browser = self._pw.chromium.launch(
+            headless=True,
+            args=['--no-sandbox', '--disable-setuid-sandbox', '--disable-blink-features=AutomationControlled',
+                  '--disable-dev-shm-usage', '--disable-gpu']
+        )
+        ctx = self._browser.new_context(
+            user_agent='Mozilla/5.0 (Windows NT 10.0; Win64; x64) AppleWebKit/537.36 (KHTML, like Gecko) Chrome/128.0.0.0 Safari/537.36 Edg/128.0.0.0'
+        )
+        self._page = ctx.new_page()
+        slog.info("im_browser_navigating", url=ORIGIN)
+        try:
+            resp = self._page.goto(ORIGIN, wait_until='domcontentloaded', timeout=35000)
+            status = resp.status if resp else None
+            slog.info("im_browser_loaded", status=status)
+        except Exception as e:
+            slog.warn("im_browser_nav_warning", error=str(e)[:120])
+        self.sleep(5.5)
+
+    def close(self):
+        try:
+            if self._browser:
+                self._browser.close()
+            if self._pw:
+                self._pw.stop()
+        except Exception:
+            pass
+        self._page = self._browser = self._pw = None
+
+    def call(self, method: str, url: str, body: dict | None = None):
+        self._ensure_browser()
+        for attempt in range(3):
+            wait = self.last + self.gap * random.uniform(0.85, 1.15) - time.time()
+            if wait > 0:
+                self.sleep(wait)
+            self.last = time.time()
+            self.stats["requests"] += 1
+            body_str = json.dumps(body) if body is not None else ""
+            match_val = matcher()
+            try:
+                result = self._page.evaluate(_BROWSER_FETCH_JS, [method, url, body_str, match_val, BUILD])
+            except Exception as e:
+                self.stats["errors"] += 1
+                slog.warn("im_browser_error", error=type(e).__name__, msg=str(e)[:120])
+                self.sleep(2)
+                continue
+            if not result or not result.get("ok"):
+                self.stats["errors"] += 1
+                slog.warn("im_request_error", error=result.get("text", "unknown")[:120] if result else "no result")
+                self.sleep(2)
+                continue
+            status = result.get("status", 0)
+            text = result.get("text", "")
+            if status == 200 and not text.strip():
+                slog.warn("im_cloudfront_block", rule="empty reply from browser fetch")
+                raise Throttled("CloudFront rate block (empty reply)")
+            if status in (429, 403, 202) or '"statusCode":429' in text[:80]:
+                self.stats["throttled"] += 1
+                self.consec += 1
+                slog.warn("im_throttled", in_a_row=self.consec, status=status)
+                if self.consec >= MAX_CONSEC_429:
+                    raise Throttled(f"{self.consec} throttles in a row")
+                # Wait about 3s on 429
+                self.sleep(3 + random.random() * 1.2)
+                continue
+            self.consec = 0
+            if status != 200:
+                self.stats["errors"] += 1
+                slog.warn("im_http", status=status, url=url[:120])
+                return None
+            try:
+                self.stats["ok"] += 1
+                return json.loads(text)
+            except ValueError:
+                self.stats["errors"] += 1
+                return None
+        return None
+
+
 class Client:
-    """curl_cffi session with pacing and 429 back-off. The 8s base gap keeps requests under Swiggy's ~8 req/min limit.
-    On consecutive throttles, rotates browser identity as a fallback."""
+    """curl_cffi session with pacing and 429 back-off (local fallback when USE_BROWSER is false)."""
 
     def __init__(self, gap_s: float = GAP_S, session=None, sleep=time.sleep):
         if session is None:
@@ -208,11 +331,14 @@ class Client:
         self.consec = 0
         self.last = 0.0
 
-    def _rotate(self) -> None:
+    def close(self):
         try:
             self.s.close()
         except Exception:
             pass
+
+    def _rotate(self) -> None:
+        self.close()
         self.s, self._ident = _new_session()
 
     def call(self, method: str, url: str, body: dict | None = None):
@@ -233,8 +359,6 @@ class Client:
                 self.sleep(10)
                 continue
             if r.status_code == 200 and not text.strip():
-                # 16 Dec 2026: CloudFront's own rate rule answers 200 with an empty body (x-rate-limit: ratelimit-...).
-                # Retrying only extends that block, so end the pass now; the next scheduled run tries again.
                 slog.warn("im_cloudfront_block", rule=r.headers.get("x-rate-limit", ""))
                 raise Throttled("CloudFront rate block (empty reply)")
             if r.status_code in (429, 403, 202) or '"statusCode":429' in text[:80]:

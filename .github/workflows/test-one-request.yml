@@ -1,5 +1,5 @@
 # Run by hand (Actions tab -> "Test one request" -> Run workflow). Sends ONE request to Instamart from GitHub's runner
-# and prints whether it got real data, a 429, or CloudFront's empty block. Nothing is sent to Telegram.
+# using Playwright (real browser), same as the scan workflow. Nothing is sent to Telegram.
 name: Test one request
 
 on:
@@ -15,28 +15,29 @@ jobs:
         with:
           python-version: "3.12"
       - run: pip install -r requirements.txt
-      - name: One request
+      - run: python -m playwright install chromium --with-deps
+      - name: One request via browser
         env:
           IM_STORE_ID: ${{ secrets.IM_STORE_ID }}
+          USE_BROWSER: "true"
         run: |
-          python - <<'EOF'
+          python -u - <<'EOF'
           import json, instamart as im
-          from curl_cffi import requests as cr
           sid = im.store_id()
+          client = im.BrowserClient(gap_s=0.5)
           url = (im.ORIGIN + "/api/instamart/category-listing/v2?categoryName=Chips+and+Namkeens"
                  "&taxonomyType=taxonomy+10&offset=0&storeId=" + sid + "&primaryStoreId=" + sid + "&secondaryStoreId=")
-          h = {"accept": "*/*", "content-type": "application/json", "x-build-version": im.BUILD,
-               "matcher": im.matcher(), "referer": im.ORIGIN + "/", "origin": im.ORIGIN}
-          r = cr.Session(impersonate="chrome").get(url, headers=h, timeout=25)
-          t = r.text
-          if not t.strip():
-              verdict = "EMPTY - CloudFront block (x-rate-limit=" + r.headers.get("x-rate-limit", "") + ")"
+          data = client.call("GET", url)
+          client.close()
+          if data is None:
+              print("FAILED - no data returned")
+              print("stats:", client.stats)
           else:
-              try:
-                  code = json.loads(t).get("statusCode")
-              except ValueError:
-                  code = "not JSON"
-              verdict = "OK - real data" if code == 0 else "statusCode " + str(code)
-          print("HTTP", r.status_code, "|", len(t), "bytes |", verdict)
-          print("CloudFront edge:", r.headers.get("x-amz-cf-pop", "?"))
+              code = data.get("statusCode", "?")
+              items = im.parse_items(data, sid, "Chips and Namkeens", "test")
+              print(f"OK | statusCode={code} | {len(items)} items parsed")
+              print(f"stats: {client.stats}")
+              if items:
+                  first = next(iter(items.values()))
+                  print(f"sample: {first['name'][:60]} | {first['pct']}% off | price {first['price']}")
           EOF
