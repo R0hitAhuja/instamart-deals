@@ -1,5 +1,5 @@
-# One Instamart pass per hour on ONE runner (one IP), paced under Swiggy's limit. Runs can start late: GitHub delays
-# scheduled jobs when busy. A pass that Swiggy cuts short just ends; the next hour tries again.
+# Multi-runner Instamart scan: each worker scans a subset of categories on its own runner (own IP),
+# so no single IP hits Swiggy's rate limit.
 #
 # Repo settings needed (Settings -> Secrets and variables -> Actions):
 #   Secrets:   IN_TELEGRAM_BOT_TOKEN, IN_TELEGRAM_CHAT_ID, IM_STORE_ID, IM_PINCODE
@@ -17,12 +17,18 @@ concurrency:
 
 jobs:
   scan:
+    name: Worker (${{ matrix.worker }})
     runs-on: ubuntu-latest
-    timeout-minutes: 300
+    timeout-minutes: 20
+    strategy:
+      fail-fast: false
+      max-parallel: 7
+      matrix:
+        worker: [fresh, grocery, munchies, beverages, personal, household, lifestyle]
     env:
       TZ: Asia/Kolkata
-      WORKER: instamart
-      IM_GAP_S: "8"
+      WORKER: ${{ matrix.worker }}
+      IM_GAP_S: "3"
       IM_MODE: ${{ vars.IM_MODE || 'log' }}
       IM_STORE_ID: ${{ secrets.IM_STORE_ID }}
       IM_PINCODE: ${{ secrets.IM_PINCODE }}
@@ -36,29 +42,28 @@ jobs:
           cache: pip
       - run: pip install -r requirements.txt
 
-      # Price history and "already alerted" marks, carried between runs.
       - name: Restore database
         uses: actions/cache/restore@v4
         with:
           path: data
-          key: instamart-db-${{ github.run_id }}
-          restore-keys: instamart-db-
+          key: instamart-db-${{ matrix.worker }}-${{ github.run_id }}
+          restore-keys: instamart-db-${{ matrix.worker }}-
 
-      - name: Scan
-        run: python -u scan.py
+      - name: Scan ${{ matrix.worker }}
+        run: python -u scan.py ${{ matrix.worker }}
 
       - name: Save database
         if: always()
         uses: actions/cache/save@v4
         with:
           path: data
-          key: instamart-db-${{ github.run_id }}
+          key: instamart-db-${{ matrix.worker }}-${{ github.run_id }}
 
       - name: Keep the log
         if: always()
         uses: actions/upload-artifact@v4
         with:
-          name: instamart-log-${{ github.run_id }}
+          name: instamart-log-${{ matrix.worker }}-${{ github.run_id }}
           path: logs/
           retention-days: 7
           if-no-files-found: ignore
