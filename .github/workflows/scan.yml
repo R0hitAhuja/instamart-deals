@@ -1,0 +1,64 @@
+# One Instamart pass per hour on ONE runner (one IP), paced under Swiggy's limit. Runs can start late: GitHub delays
+# scheduled jobs when busy. A pass that Swiggy cuts short just ends; the next hour tries again.
+#
+# Repo settings needed (Settings -> Secrets and variables -> Actions):
+#   Secrets:   IN_TELEGRAM_BOT_TOKEN, IN_TELEGRAM_CHAT_ID, IM_STORE_ID, IM_PINCODE
+#   Variables: IM_MODE = send   (leave unset to log only, nothing sent to Telegram)
+name: Instamart scan
+
+on:
+  schedule:
+    - cron: "7 * * * *"
+  workflow_dispatch:
+
+concurrency:
+  group: instamart-scan
+  cancel-in-progress: false
+
+jobs:
+  scan:
+    runs-on: ubuntu-latest
+    timeout-minutes: 300
+    env:
+      TZ: Asia/Kolkata
+      WORKER: instamart
+      IM_GAP_S: "8"
+      IM_MODE: ${{ vars.IM_MODE || 'log' }}
+      IM_STORE_ID: ${{ secrets.IM_STORE_ID }}
+      IM_PINCODE: ${{ secrets.IM_PINCODE }}
+      IN_TELEGRAM_BOT_TOKEN: ${{ secrets.IN_TELEGRAM_BOT_TOKEN }}
+      IN_TELEGRAM_CHAT_ID: ${{ secrets.IN_TELEGRAM_CHAT_ID }}
+    steps:
+      - uses: actions/checkout@v4
+      - uses: actions/setup-python@v5
+        with:
+          python-version: "3.12"
+          cache: pip
+      - run: pip install -r requirements.txt
+
+      # Price history and "already alerted" marks, carried between runs.
+      - name: Restore database
+        uses: actions/cache/restore@v4
+        with:
+          path: data
+          key: instamart-db-${{ github.run_id }}
+          restore-keys: instamart-db-
+
+      - name: Scan
+        run: python -u scan.py
+
+      - name: Save database
+        if: always()
+        uses: actions/cache/save@v4
+        with:
+          path: data
+          key: instamart-db-${{ github.run_id }}
+
+      - name: Keep the log
+        if: always()
+        uses: actions/upload-artifact@v4
+        with:
+          name: instamart-log-${{ github.run_id }}
+          path: logs/
+          retention-days: 7
+          if-no-files-found: ignore

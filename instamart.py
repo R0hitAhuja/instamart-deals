@@ -1,0 +1,754 @@
+"""Swiggy Instamart deals scanner (15 Dec 2026, user: "I want to make a Swiggy Instamart scanner for my area as well, scrap
+all and alert me on deals. We can set the criteria later"; "build the scanner with "biggest discounts first"").
+
+No login. Reads instamart.in (Instamart's own second web address; same /api/instamart/* as swiggy.com) the way the
+open-source bot github.com/mehtapravinujn-glitch/swiggy-instamart-deals does: plain requests with a random `matcher`
+header and the app's build version, for one store (IM_STORE_ID in .env = the store serving the user's PIN).
+
+One pass = for each of the CATEGORIES, the category page (gives its subcategory tabs), then each subcategory sorted
+"biggest discount first", IM_PAGES pages deep. Every product is recorded (price, MRP, stock); an in-stock product at
+IM_ALERT_PCT % or more below its MRP is alerted once, and again only if its price falls further.
+
+- Swiggy allows ~17-20 requests a minute from one address, then answers {"statusCode":429} (15 Dec test). Requests are
+  spaced IM_GAP_S (3.5 s) apart; a 429 waits 30/60/90 s; 6 in a row ends the pass early.
+- Fails closed: a product whose podId is not our store is ignored (a price from another store must never alert).
+- IM_MODE=log sends nothing (alerts only go to the log). Alerts go to @deal_radar_in_bot (telegram_keys.py).
+"""
+import json
+import os
+import random
+import re
+import sqlite3
+import time
+import urllib.parse as up
+from pathlib import Path
+
+import logger as slog
+
+BASE = Path(__file__).resolve().parent
+ORIGIN = "https://instamart.in"
+BUILD = os.getenv("IM_BUILD", "2.393.0")
+GAP_S = float(os.getenv("IM_GAP_S", "8"))
+PAGES = int(os.getenv("IM_PAGES", "15"))  # safety cap; a subcategory normally stops at STOP_MARGIN (below)
+# 15 Dec 2026 depth test (5 categories, 12,005 products, every page sorted by discount): the sort holds, so a subcategory
+# stops once a page's best discount is under ALERT_PCT - STOP_MARGIN. Simulated: all 773 deals at 60%+ found with 173
+# requests (fixed 3 pages: 97% with 246; fixed 5 pages: 100% with 374; every page: 704).
+STOP_MARGIN = float(os.getenv("IM_STOP_MARGIN", "5"))
+ALERT_PCT = float(os.getenv("IM_ALERT_PCT", "60"))
+# 15 Dec 2026 (user: "Do what's recommended for both"): Fashion sent 86 of ~200 alerts, almost all small brands with
+# made-up MRPs (Bersache, Neemans, Doctor Extra Soft checked: normal prices), so Fashion needs 80%+ off.
+CATEGORY_ALERT_PCT = {"Fashion": 80.0}
+DROP_AGAIN_PCT = 5.0  # alert the same product again only if its price is this much lower than at its last alert
+MODE = os.getenv("IM_MODE", "log")
+INTERVAL_S = int(os.getenv("IM_INTERVAL_MIN", "60")) * 60
+DB_PATH = os.getenv("DB_PATH", str(BASE / "data" / "instamart.db"))
+IMPERSONATE = os.getenv("IM_IMPERSONATE", "chrome")
+SORT = "discountPercentHighToLow"
+MAX_CONSEC_429 = 6
+
+# Rotate browser identities so Swiggy's fingerprinting sees different TLS/HTTP2 signatures each pass and after throttles.
+_IDENTITIES = [
+    "chrome152", "safari270", "firefox155", "edge101", "chrome131",
+    "safari184", "firefox147", "chrome146", "safari180", "chrome136",
+    "firefox144", "chrome124", "safari153", "firefox133", "chrome119",
+]
+_identity_idx = 0
+
+# 34 categories (name, taxonomyType), as the open-source bot's bookmarklet lists them; each category page names its own
+# subcategories, so only these need to be known.
+CATEGORIES = [
+    ("Fresh Vegetables", "Speciality taxonomy 1"), ("Fresh Fruits", "Speciality taxonomy 1"),
+    ("Dairy, Bread and Eggs", "Speciality taxonomy 1"), ("Meat and Seafood", "Speciality taxonomy 1"),
+    ("Atta, Rice and Dal", "taxonomy 5"), ("Masalas", "taxonomy 5"), ("Oils and Ghee", "taxonomy 5"),
+    ("Cereals and Breakfast", "taxonomy 5"), ("Cold Drinks and Juices", "taxonomy 10"),
+    ("Ice Creams and Frozen Desserts", "taxonomy 10"), ("Chips and Namkeens", "taxonomy 10"), ("Chocolates", "taxonomy 10"),
+    ("Biscuits and Cakes", "taxonomy 10"), ("Tea, Coffee and Milk drinks", "taxonomy 10"), ("Sauces and Spreads", "taxonomy 10"),
+    ("Sweet Corner", "taxonomy 10"), ("Noodles, Pasta, Vermicelli", "taxonomy 10"), ("Frozen Food", "taxonomy 10"),
+    ("Dry Fruits and Seeds Mix", "taxonomy 10"), ("Paan Corner", "taxonomy 10"), ("Bath and Body", "taxonomy 14"),
+    ("Hair Care", "taxonomy 14"), ("Skincare", "taxonomy 14"), ("Makeup", "taxonomy 14"), ("Feminine Hygiene", "taxonomy 14"),
+    ("Sexual Wellness", "taxonomy 14"), ("Health and Pharma", "taxonomy 14"), ("Baby Care", "taxonomy 14"),
+    ("Home and Kitchen", "IM Meatsy"), ("Puja Store", "IM Meatsy"), ("Cleaners and Repellents", "IM Meatsy"),
+    ("Toys and Stationery", "IM Meatsy"), ("Electronics and Appliances", "IM Meatsy"), ("Fashion", "IM Meatsy"),
+]
+
+_ALPHA = "abcdefghijklmnopqrstuvwxyzABCDEFGHIJKLMNOPQRSTUVWXYZ0123456789"
+
+
+def store_id() -> str:
+    """IM_STORE_ID from the environment or .env (read lazily, like zepto._pin)."""
+    sid = os.getenv("IM_STORE_ID")
+    if not sid:
+        try:
+            for line in (BASE / ".env").read_text().splitlines():
+                k, sep, v = line.partition("=")
+                if sep and k.strip() == "IM_STORE_ID":
+                    sid = v.strip().strip('"').strip("'")
+        except OSError:
+            pass
+    if not sid or not sid.isdigit():
+        raise RuntimeError("IM_STORE_ID is not set")
+    return sid
+
+
+def matcher(now_ms: int | None = None) -> str:
+    """The header the web app sends: 5 random digits + the time in ms + 5 random digits, each character moved 7 places
+    along a 62-character alphabet."""
+    raw = f"{random.randint(10000, 99999)}{now_ms if now_ms is not None else int(time.time() * 1000)}{random.randint(10000, 99999)}"
+    return "".join(_ALPHA[(_ALPHA.index(c) + 7) % 62] for c in raw)
+
+
+def _units(p) -> float | None:
+    try:
+        return int(p["units"]) + int(p.get("nanos") or 0) / 1e9
+    except (TypeError, KeyError, ValueError):
+        return None
+
+
+def parse_items(data, sid: str, cat: str = "", sub: str = "") -> dict:
+    """{spinId: item} for every product variation in a listing response that is priced for store `sid`."""
+    out: dict = {}
+
+    def walk(o):
+        if isinstance(o, dict):
+            vs = o.get("variations")
+            if isinstance(vs, list) and vs and isinstance(vs[0], dict) and "spinId" in vs[0]:
+                for v in vs:
+                    it = _item(o, v, sid, cat, sub)
+                    if it:
+                        out[it["spin"]] = it
+                return
+            for x in o.values():
+                walk(x)
+        elif isinstance(o, list):
+            for x in o:
+                walk(x)
+
+    walk(data)
+    return out
+
+
+def _item(prod: dict, v: dict, sid: str, cat: str, sub: str) -> dict | None:
+    if str(v.get("podId") or "") != sid:
+        return None
+    price = v.get("price") or {}
+    offer, mrp = _units(price.get("offerPrice")), _units(price.get("mrp"))
+    if not offer or not mrp or not v.get("spinId"):
+        return None
+    inv = v.get("inventory") or {}
+    in_stock = inv.get("inStock")
+    if in_stock is None:
+        in_stock = prod.get("inStock")
+    pct = round((1 - offer / mrp) * 100, 1) if mrp > offer else 0.0
+    return {"spin": v["spinId"], "pid": prod.get("productId") or "", "name": v.get("displayName") or prod.get("displayName") or "",
+            "brand": v.get("brandName") or prod.get("brand") or "", "qty": v.get("quantityDescription") or "",
+            "price": offer, "mrp": mrp, "pct": pct, "in": bool(in_stock), "cat": cat, "sub": sub,
+            "max_qty": (v.get("cartAllowedQuantity") or {}).get("allowedQuantity")}
+
+
+def subcategories(data) -> list[tuple[str, str]]:
+    """[(filterId, filterName)] from a category page's tabs."""
+    t = json.dumps(data)
+    out = []
+    for m in re.finditer(r'"deepLink": "/api/v1/instamart/category_listing_filter\?([^"]+)"', t):
+        q = up.parse_qs(m.group(1))
+        if q.get("filterId") and q.get("filterName"):
+            pair = (q["filterId"][0], q["filterName"][0])
+            if pair not in out:
+                out.append(pair)
+    return out
+
+
+def next_page(data) -> tuple[int, str] | None:
+    """(page, itemsOffset) of the next page, or None at the end."""
+    try:
+        nxt = (data.get("data") or {}).get("pageOffset") or {}
+        ep = nxt.get("nextEndPoint") if isinstance(nxt, dict) else None
+    except AttributeError:
+        return None
+    if not ep:
+        return None
+    q = up.parse_qs(up.urlsplit(ep).query)
+    try:
+        return int(q["offset"][0]), q.get("itemsOffset", ["0"])[0]
+    except (KeyError, ValueError):
+        return None
+
+
+class Throttled(Exception):
+    pass
+
+
+def _next_identity() -> str:
+    global _identity_idx
+    ident = _IDENTITIES[_identity_idx % len(_IDENTITIES)]
+    _identity_idx += 1
+    return ident
+
+
+def _new_session(ident: str | None = None):
+    from curl_cffi import requests as cr
+    ident = ident or _next_identity()
+    slog.info("im_identity", browser=ident)
+    return cr.Session(impersonate=ident), ident
+
+
+class Client:
+    """curl_cffi session with pacing and 429 back-off. The 8s base gap keeps requests under Swiggy's ~8 req/min limit.
+    On consecutive throttles, rotates browser identity as a fallback."""
+
+    def __init__(self, gap_s: float = GAP_S, session=None, sleep=time.sleep):
+        if session is None:
+            session, self._ident = _new_session()
+        else:
+            self._ident = IMPERSONATE
+        self.s, self.gap, self.sleep = session, gap_s, sleep
+        self.stats = {"requests": 0, "ok": 0, "throttled": 0, "errors": 0}
+        self.consec = 0
+        self.last = 0.0
+
+    def _rotate(self) -> None:
+        try:
+            self.s.close()
+        except Exception:
+            pass
+        self.s, self._ident = _new_session()
+
+    def call(self, method: str, url: str, body: dict | None = None):
+        for attempt in range(3):
+            wait = self.last + self.gap * random.uniform(0.85, 1.15) - time.time()
+            if wait > 0:
+                self.sleep(wait)
+            self.last = time.time()
+            self.stats["requests"] += 1
+            h = {"accept": "*/*", "content-type": "application/json", "x-build-version": BUILD, "matcher": matcher(),
+                 "referer": ORIGIN + "/", "origin": ORIGIN}
+            try:
+                r = self.s.request(method, url, headers=h, data=json.dumps(body) if body is not None else None, timeout=25)
+                text = r.text
+            except Exception as e:
+                self.stats["errors"] += 1
+                slog.warn("im_request_error", error=type(e).__name__)
+                self.sleep(10)
+                continue
+            if r.status_code == 200 and not text.strip():
+                # 16 Dec 2026: CloudFront's own rate rule answers 200 with an empty body (x-rate-limit: ratelimit-...).
+                # Retrying only extends that block, so end the pass now; the next scheduled run tries again.
+                slog.warn("im_cloudfront_block", rule=r.headers.get("x-rate-limit", ""))
+                raise Throttled("CloudFront rate block (empty reply)")
+            if r.status_code in (429, 403, 202) or '"statusCode":429' in text[:80]:
+                self.stats["throttled"] += 1
+                self.consec += 1
+                slog.warn("im_throttled", in_a_row=self.consec, status=r.status_code)
+                if self.consec >= MAX_CONSEC_429:
+                    raise Throttled(f"{self.consec} throttles in a row")
+                if self.consec == 3:
+                    self._rotate()
+                self.sleep(45)
+                continue
+            self.consec = 0
+            if r.status_code != 200:
+                self.stats["errors"] += 1
+                slog.warn("im_http", status=r.status_code, url=url[:120])
+                return None
+            try:
+                self.stats["ok"] += 1
+                return json.loads(text)
+            except ValueError:
+                self.stats["errors"] += 1
+                return None
+        return None
+
+
+_TAXONOMY = {"st": "Speciality taxonomy 1", "imt": "IM Meatsy"}
+
+
+def _norm(name: str) -> str:
+    return re.sub(r"[^a-z0-9]", "", name.lower())
+
+
+def footer_categories(data) -> list[tuple[str, str]]:
+    """[(name, taxonomyType)] from the im-footer reply: links like https://instamart.in/c/<slug>/<code>, code st / t5 /
+    t10 / t14 / imt. 15 Dec 2026 (user: "are 34 categories hardcoded what if the categories changes tomorrow"): the
+    footer is Instamart's own live category list (it had Pet Supplies and Sports and Fitness, which the bot's list
+    lacked). Its names drop commas ("Dairy Bread and Eggs"); the API accepts them as they are."""
+    out = []
+
+    def walk(o):
+        if isinstance(o, dict):
+            link, text = o.get("link"), o.get("text")
+            m = re.match(r"https://instamart\.in/c/[a-z0-9\-]+/([a-z0-9]+)$", link or "") if isinstance(link, str) else None
+            if m and isinstance(text, str) and text.strip():
+                code = m.group(1)
+                tt = _TAXONOMY.get(code) or (f"taxonomy {code[1:]}" if re.fullmatch(r"t\d+", code) else None)
+                if tt:
+                    out.append((text.strip(), tt))
+                else:
+                    slog.warn("im_unknown_taxonomy_code", category=text, code=code)
+            for v in o.values():
+                walk(v)
+        elif isinstance(o, list):
+            for v in o:
+                walk(v)
+
+    walk(data)
+    return out
+
+
+def categories(client: Client) -> tuple[list[tuple[str, str]], str]:
+    """This pass's categories: the live footer list plus any of CATEGORIES it does not name (e.g. Paan Corner, which
+    the footer leaves out); only CATEGORIES if the footer cannot be read. Returns (list, source)."""
+    live = footer_categories(client.call("GET", f"{ORIGIN}/api/instamart/im-footer") or {})
+    if len(live) < 10:
+        slog.warn("im_footer_categories_missing", found=len(live))
+        return list(CATEGORIES), "built-in list"
+    seen = {_norm(n) for n, _ in live}
+    extra = [c for c in CATEGORIES if _norm(c[0]) not in seen]
+    new = [n for n, _ in live if _norm(n) not in {_norm(c[0]) for c in CATEGORIES}]
+    if new:
+        slog.info("im_new_categories", names=new)
+    return live + extra, "live"
+
+
+# 15 Dec 2026 (user: "Yes both"; then "Also add macbooks, laptop, etc"): phones, laptops, tablets and monitors alert on a 5%+ drop below their lowest Instamart price, or on coming
+# back in stock, never on % off MRP (Instamart's phone MRPs are far above launch prices: Galaxy M47 MRP 46,999, launch 25,999).
+DEVICE_SUBS = {"mobiles", "laptops, tablets and monitors", "smartwatches"}
+# Premium watches by SELLING price (user, 15 Dec: "Do what's recommended"): MRP can't be used, budget watches claim it
+# (Fire-Boltt Vetra 1,139 with MRP 19,999). Apple Watch sells at 26,999+; budget boAt/Noise/Fire-Boltt at 815-1,399.
+WATCH_MIN_PRICE = 10000
+DEVICE_MIN_MRP = 3000            # skips feature phones (by MRP, so a phone crashing below 3,000 still counts)
+# Loot line: this % off MRP alerts even with no price history (user, 15 Dec: "Do what's recommended"). Phones top out
+# at ~60% off MRP and laptops/tablets ~50%; Zebronics monitors sit at 72-78% every day, so monitors keep 80.
+DEVICE_LOOT_PCT = {"PHONE": 70, "LAPTOP": 70, "TABLET": 70, "WATCH": 70, "MONITOR": 80}
+DEVICE_DROP_PCT = 5
+BACK_IN_STOCK_GAP_S = 24 * 3600  # one back-in-stock alert a day at most per phone
+
+
+def device_kind(it: dict, db: sqlite3.Connection | None = None) -> str:
+    sub = (it.get("sub") or "").strip().lower()
+    if sub == "smartwatches":
+        top = it["price"]
+        if db is not None and top < WATCH_MIN_PRICE:  # a premium watch that crashed in price is still premium
+            row = db.execute("SELECT MAX(price) FROM runs WHERE spin=?", (it["spin"],)).fetchone()
+            top = max(top, (row and row[0]) or 0)
+        return "WATCH" if top >= WATCH_MIN_PRICE else ""
+    big = max(it["price"], it.get("mrp") or 0) >= DEVICE_MIN_MRP
+    if sub == "mobiles" and big:
+        return "PHONE"
+    if sub.startswith("laptops") and big:
+        # user, 15 Dec: "Also add macbooks, laptop, etc" -- the whole subcategory: laptops/MacBooks, tablets, monitors
+        if re.search(r"\bmonitor\b", it["name"], re.I):
+            return "MONITOR"
+        if re.search(r"\b(tab|tablet|i?pad)\b", it["name"], re.I):
+            return "TABLET"
+        return "LAPTOP"
+    return ""
+
+
+def fetch_all(client: Client, sid: str, pages: int = PAGES, categories=None, on_item=None, sort: str = SORT,
+              report: dict | None = None) -> dict:
+    """Every product seen this pass. on_item(item) is called as each one is read (so alerts go out during the pass).
+    report (if given) gets the category count, where the list came from, and the categories that gave nothing."""
+    items: dict = {}
+    if categories is None:
+        categories, source = globals()["categories"](client)
+    else:
+        source = "given"
+    failed = []
+    if report is not None:  # 15 Dec 2026: for the live progress card
+        report["categories_total"] = len(categories)
+    for ci, (cat, tt) in enumerate(categories, 1):
+        if report is not None:
+            report["category_no"] = ci
+        data = client.call("GET", f"{ORIGIN}/api/instamart/category-listing/v2?categoryName={up.quote(cat)}"
+                                  f"&taxonomyType={up.quote(tt)}&offset=0&storeId={sid}&primaryStoreId={sid}&secondaryStoreId=")
+        if not data:
+            slog.warn("im_category_failed", category=cat)
+            failed.append(cat)
+            continue
+        subs = subcategories(data)
+        if not subs:
+            slog.warn("im_no_subcategories", category=cat, reply=str(data)[:120])
+            failed.append(cat)
+        # Phones/laptops first: a phone also shown under "Top Deals" must be filed as Mobiles, or device_kind misses it.
+        subs = sorted(subs, key=lambda x: x[1].strip().lower() not in DEVICE_SUBS)
+        for fid, fname in subs:
+            page, items_off = 0, "0"
+            for _ in range(pages):
+                url = (f"{ORIGIN}/api/instamart/category-listing/filter/v2?storeId={sid}&primaryStoreId={sid}"
+                       f"&secondaryStoreId=&pageNo={page}&offset={page}&page_name=category_listing_filter")
+                body = {"categoryName": cat, "filterName": fname, "filterId": fid, "taxonomyType": tt,
+                        "items_offset": items_off, "facets": [], "sortAttribute": sort}
+                d = client.call("POST", url, body)
+                if not d:
+                    break
+                got = parse_items(d, sid, cat, fname)
+                for k, it in got.items():
+                    if k not in items:
+                        items[k] = it
+                        if on_item:
+                            on_item(it)
+                nxt = next_page(d)
+                if not got or not nxt:
+                    break
+                line = CATEGORY_ALERT_PCT.get(cat, ALERT_PCT)  # Fashion: 80, so it stops at 75 (user, 15 Dec)
+                if fname.strip().lower() not in DEVICE_SUBS and max(i["pct"] for i in got.values()) < line - STOP_MARGIN:
+                    break  # sorted biggest discount first: the rest of this subcategory is below the alert line
+                    # (phones and tablets are read to the end: their alerts don't use % off MRP)
+                page, items_off = nxt
+    if report is not None:
+        report.update(categories=len(categories), category_source=source, failed_categories=failed)
+    return items
+
+
+# ---------- storage and alerts ----------
+
+def db_open(path: str = DB_PATH) -> sqlite3.Connection:
+    Path(path).parent.mkdir(parents=True, exist_ok=True)
+    db = sqlite3.connect(path)
+    db.execute("""CREATE TABLE IF NOT EXISTS items (spin TEXT PRIMARY KEY, pid TEXT, name TEXT, qty TEXT, cat TEXT, sub TEXT,
+                  price REAL, mrp REAL, pct REAL, in_stock INTEGER, low REAL, first_seen REAL, last_seen REAL,
+                  alerted_price REAL, alert_ts REAL)""")
+    db.execute("CREATE TABLE IF NOT EXISTS meta (k TEXT PRIMARY KEY, v TEXT)")
+    # 15 Dec 2026 (user chose "Amazon style" price history): one row per stretch at the same price, not one per check,
+    # so ~16,000 products x 24 passes a day stays small.
+    db.execute("""CREATE TABLE IF NOT EXISTS runs (spin TEXT, price REAL, first_ts REAL, last_ts REAL, checks INTEGER)""")
+    db.execute("CREATE INDEX IF NOT EXISTS runs_spin ON runs (spin, last_ts)")
+    return db
+
+
+HISTORY_DAYS = 30
+
+
+def _ago(seconds: float) -> str:
+    if seconds < 3600:
+        return f"{max(1, int(seconds // 60))}m ago"
+    if seconds < 86400:
+        return f"{int(seconds // 3600)}h ago"
+    return f"{int(seconds // 86400)}d ago"
+
+
+def record_price(db: sqlite3.Connection, spin: str, price: float, now: float) -> None:
+    """Extend the current same-price stretch, or start a new one when the price changed."""
+    row = db.execute("SELECT rowid, price FROM runs WHERE spin=? ORDER BY last_ts DESC LIMIT 1", (spin,)).fetchone()
+    if row and abs(row[1] - price) < 0.005:
+        db.execute("UPDATE runs SET last_ts=?, checks=checks+1 WHERE rowid=?", (now, row[0]))
+    else:
+        db.execute("INSERT INTO runs VALUES (?,?,?,?,1)", (spin, price, now, now))
+
+
+def prune_history(db: sqlite3.Connection, now: float) -> None:
+    db.execute("DELETE FROM runs WHERE last_ts < ?", (now - HISTORY_DAYS * 86400,))
+
+
+def history_line(db: sqlite3.Connection, spin: str, now: float, current: float, runs: int = 4) -> str:
+    """Same wording as the Amazon alerts (watcher.history_line), in rupees, from prices seen before now:
+    'Previous: 349 (until 1h ago), 299 (until 10d ago) | 30d low 299 / high 390 (420 checks)', or
+    'Same price since 3d ago · before: ...' when today's price is the one it has been at. Empty for a new product."""
+    rows = db.execute("SELECT price, first_ts, last_ts, checks FROM runs WHERE spin=? AND last_ts>=? AND last_ts<? "
+                      "ORDER BY last_ts", (spin, now - HISTORY_DAYS * 86400, now)).fetchall()
+    if not rows:
+        return ""
+    steps = [[p, a, b] for p, a, b, _ in rows]
+    prices = [p for p, *_ in rows]
+    tail = f"{HISTORY_DAYS}d low {_rs(min(prices))} / high {_rs(max(prices))} ({sum(r[3] for r in rows)} checks)"
+    if abs(steps[-1][0] - current) < 0.005:
+        since = steps.pop()[1]
+        head = f"Same price since {_ago(now - since)}" + ("" if steps else " (all checks)")
+        if not steps:
+            return f"{head} | {tail}"
+        prev = ", ".join(f"{_rs(p)} (until {_ago(now - b)})" for p, _, b in reversed(steps[-(runs - 1):]))
+        return f"{head} · before: {prev} | {tail}"
+    prev = ", ".join(f"{_rs(p)} (until {_ago(now - b)})" for p, _, b in reversed(steps[-runs:]))
+    return f"Previous: {prev} | {tail}"
+
+
+def seeded(db: sqlite3.Connection) -> bool:
+    """True once one whole pass has finished. 15 Dec 2026 (user: "Go with 60%, first pass silent"): until then deals
+    are recorded as already alerted without sending, so only deals that appear (or fall 5%+ further) later are sent."""
+    return db.execute("SELECT 1 FROM meta WHERE k='seeded'").fetchone() is not None
+
+
+def record(db: sqlite3.Connection, it: dict, now: float) -> None:
+    db.execute("""INSERT INTO items (spin, pid, name, qty, cat, sub, price, mrp, pct, in_stock, low, first_seen, last_seen)
+                  VALUES (?,?,?,?,?,?,?,?,?,?,?,?,?)
+                  ON CONFLICT(spin) DO UPDATE SET pid=excluded.pid, name=excluded.name, qty=excluded.qty, cat=excluded.cat,
+                  sub=excluded.sub, price=excluded.price, mrp=excluded.mrp, pct=excluded.pct, in_stock=excluded.in_stock,
+                  low=MIN(COALESCE(items.low, excluded.price), excluded.price), last_seen=excluded.last_seen""",
+               (it["spin"], it["pid"], it["name"], it["qty"], it["cat"], it["sub"], it["price"], it["mrp"], it["pct"],
+                int(it["in"]), it["price"], now, now))
+
+
+def alert_pct(it: dict) -> float:
+    return CATEGORY_ALERT_PCT.get(it.get("cat") or "", ALERT_PCT)
+
+
+def should_alert(db: sqlite3.Connection, it: dict) -> bool:
+    if not it["in"] or it["pct"] < alert_pct(it):
+        return False
+    row = db.execute("SELECT alerted_price FROM items WHERE spin=?", (it["spin"],)).fetchone()
+    return not row or row[0] is None or it["price"] <= row[0] * (1 - DROP_AGAIN_PCT / 100)
+
+
+def device_alert(db: sqlite3.Connection, it: dict, now: float) -> tuple[str, float]:
+    """('PRICE DROP' | 'BACK IN STOCK' | '', usual price) for a phone or tablet, from what was stored before this check."""
+    if not it["in"]:
+        return "", 0.0
+    prev = db.execute("SELECT in_stock, alerted_price, alert_ts FROM items WHERE spin=?", (it["spin"],)).fetchone()
+    rows = db.execute("SELECT price, checks FROM runs WHERE spin=? AND last_ts>=? AND last_ts<?",
+                      (it["spin"], now - HISTORY_DAYS * 86400, now)).fetchall()
+    usual = 0.0
+    if rows:
+        by_price: dict = {}
+        for p, c in rows:
+            by_price[p] = by_price.get(p, 0) + c
+        usual = max(by_price, key=by_price.get)
+        low = min(by_price)
+        alerted = prev[1] if prev else None
+        if it["price"] <= low * (1 - DEVICE_DROP_PCT / 100) and (
+                alerted is None or it["price"] <= alerted * (1 - DEVICE_DROP_PCT / 100)):
+            return "PRICE DROP", usual
+    alerted = prev[1] if prev else None
+    if it["pct"] >= DEVICE_LOOT_PCT.get(device_kind(it, db), 80) and (alerted is None or it["price"] <= alerted * (1 - DEVICE_DROP_PCT / 100)):
+        return "LOOT DEAL", usual
+    if prev and prev[0] == 0 and (prev[2] is None or now - prev[2] > BACK_IN_STOCK_GAP_S):
+        return "BACK IN STOCK", usual
+    return "", usual
+
+
+def device_message(it: dict, sid: str, kind: str, reason: str, usual: float, history: str = "") -> str:
+    """'PHONE PRICE DROP|PRICE- 25,499|USUAL- 32,299', then '21% below its usual Instamart price: name [ qty ]',
+    history, PINCODE, links. No % off MRP and no 'not price-compared' line (user, 15 Dec)."""
+    head = f"{kind} {reason}|PRICE- {_rs(it['price'])}" + (f"|USUAL- {_rs(usual)}" if usual > it["price"] else "")
+    name = it["name"] + (f" [ {it['qty']} ]" if it.get("qty") else "")
+    if reason == "LOOT DEAL" and not usual > it["price"]:
+        head = f"{kind} {reason}|PRICE- {_rs(it['price'])}|MRP- {_rs(it['mrp'])}"
+        name = f"{it['pct']:.0f}% Off: {name}"
+    elif usual > it["price"]:
+        name = f"{(1 - it['price'] / usual) * 100:.0f}% below its usual Instamart price: {name}"
+    lines = [head, "", name, ""]
+    if history:
+        lines += [history, ""]
+    lines += [f"PINCODE: {os.getenv('IM_PINCODE', '?')}", ""]
+    if it.get("pid"):
+        lines += [f"Web: https://www.swiggy.com/instamart/item/{it['pid']}?storeId={sid}&spin={it['spin']}", "",
+                  f"App: https://www.swiggy.com/stores/instamart/item/{it['pid']}?share=true"]
+    return "\n".join(lines)
+
+
+def mark_alerted(db: sqlite3.Connection, it: dict, now: float) -> None:
+    db.execute("UPDATE items SET alerted_price=?, alert_ts=? WHERE spin=?", (it["price"], now, it["spin"]))
+
+
+def _rs(x: float) -> str:
+    return f"{x:,.2f}".replace(".00", "")
+
+
+def message(it: dict, sid: str, history: str = "") -> str:
+    """Plain-text card in the format of the user's example (15 Dec: "Too Yumm!|PRICE- 19|MRP- 55" ...)."""
+    brand = it.get("brand") or it["name"].split()[0]
+    lines = [f"{brand}|PRICE- {_rs(it['price'])}|MRP- {_rs(it['mrp'])}", "",
+             f"{it['pct']:.0f}% Off: {it['name']}" + (f" [ {it['qty']} ]" if it.get("qty") else ""), ""]
+    if it.get("max_qty") == 1:
+        lines += ["Limit: 1 per order", ""]
+    if history:
+        lines += [history, ""]
+    lines += [f"PINCODE: {os.getenv('IM_PINCODE', '?')}", ""]  # 15 Dec: user asked for just this line, as in their example
+    if it.get("pid"):
+        lines += [f"Web: https://www.swiggy.com/instamart/item/{it['pid']}?storeId={sid}&spin={it['spin']}", "",
+                  f"App: https://www.swiggy.com/stores/instamart/item/{it['pid']}?share=true"]
+    return "\n".join(lines)
+
+
+def send_telegram(text: str) -> bool:
+    """To @deal_radar_in_bot (or the main bot without its keys). Never raises; the token is never logged."""
+    import httpx
+    import telegram_keys
+    tok, chat, _ = telegram_keys.telegram_target(telegram_keys.env_file())
+    if MODE != "send" or not (tok and chat):
+        slog.info("telegram_off", mode=MODE, configured=bool(tok and chat), text=text[:300])
+        return MODE != "send"
+    for attempt in range(2):
+        try:
+            r = httpx.post(f"https://api.telegram.org/bot{tok}/sendMessage",
+                           json={"chat_id": chat, "text": text, "disable_web_page_preview": False}, timeout=15)
+            if r.status_code == 200:
+                return True
+            slog.warn("telegram_error", status=r.status_code, reply=r.text[:200])
+            if r.status_code != 429 and r.status_code < 500:
+                return False
+        except Exception as e:
+            slog.warn("telegram_error", error=type(e).__name__)
+        if attempt == 0:
+            time.sleep(5)
+    return False
+
+
+def run_once(db: sqlite3.Connection, client: Client | None = None, send=send_telegram, fetch=fetch_all) -> dict:
+    t0 = time.time()
+    sid = store_id()
+    client = client or Client()
+    n = {"alerts": 0, "sent": 0, "silent": 0}
+    silent = not seeded(db)
+    if silent:
+        slog.info("im_silent_pass", why="first whole pass records deals without sending")
+
+    last_cat = [None]
+    seen: set = set()
+    report: dict = {}
+    full = last_full(db)
+
+    def handle(it: dict) -> None:
+        # Save at each new category (user, 15 Dec: "Yes save per category"): a restart then loses one category's prices,
+        # not the whole pass.
+        seen.add(it.get("spin"))
+        if it.get("cat") != last_cat[0]:
+            db.commit()
+            last_cat[0] = it.get("cat")
+            # 15 Dec 2026 (user: "Looks odd"): the card showed the last pass all through the next one; now it shows progress
+            write_status(progress_text(t0, report.get("category_no", 0), report.get("categories_total", 0),
+                                       it.get("cat") or "", len(seen), n["sent"], full))
+        now = time.time()
+        kind = device_kind(it, db)
+        if kind:
+            reason, usual = ("", 0.0) if silent else device_alert(db, it, now)
+            history = history_line(db, it["spin"], now, it["price"]) if reason else ""
+            if reason:
+                n["alerts"] += 1
+                if not send(device_message(it, sid, kind, reason, usual, history)):
+                    # Not recorded, so next pass still sees the old price/stock and sends it then (Telegram had
+                    # ConnectErrors on 15 Dec; recording first lost a drop or back-in-stock for good).
+                    slog.warn("device_alert_unsent", kind=kind, reason=reason, spin=it["spin"], price=it["price"])
+                    return
+                n["sent"] += 1
+            record(db, it, t0)
+            record_price(db, it["spin"], it["price"], now)
+            if reason:
+                mark_alerted(db, it, t0)
+                slog.info("device_alert", kind=kind, reason=reason, spin=it["spin"], price=it["price"],
+                          usual=usual, title=it["name"][:60])
+                db.commit()
+            return
+        alert = should_alert(db, it)
+        history = history_line(db, it["spin"], now, it["price"]) if alert and not silent else ""
+        record(db, it, t0)
+        record_price(db, it["spin"], it["price"], now)
+        if alert and silent:
+            n["silent"] += 1
+            mark_alerted(db, it, t0)
+            slog.info("seeded", spin=it["spin"], pct=it["pct"], price=it["price"], mrp=it["mrp"], title=it["name"][:60])
+        elif alert:
+            n["alerts"] += 1
+            if send(message(it, sid, history)):
+                n["sent"] += 1
+                mark_alerted(db, it, t0)
+                slog.info("alert", spin=it["spin"], pct=it["pct"], price=it["price"], mrp=it["mrp"],
+                          after_s=round(time.time() - t0), title=it["name"][:60])
+            db.commit()
+
+    prune_history(db, t0)
+    error = ""
+    try:
+        items = fetch(client, sid, on_item=handle, report=report)
+    except Throttled as e:
+        items, error = {}, str(e)
+        slog.warn("im_pass_stopped", reason=error)
+    if silent and not error and items:
+        db.execute("INSERT OR REPLACE INTO meta (k, v) VALUES ('seeded', ?)", (str(t0),))
+        slog.info("im_seeded", items=len(items), deals=n["silent"])
+    stats = dict(client.stats, items=len(items), **n, **report, secs=round(time.time() - t0), error=error,
+                 at_alert_pct=sum(1 for i in items.values() if i["in"] and i["pct"] >= alert_pct(i)))
+    if not error and items:  # the numbers the status card keeps showing while a later pass is cut short
+        db.execute("INSERT OR REPLACE INTO meta (k, v) VALUES ('last_full', ?)",
+                   (json.dumps(dict(stats, finished=time.time())),))
+    db.commit()
+    slog.info("run_done", **stats)
+    return stats
+
+
+def last_full(db: sqlite3.Connection) -> dict | None:
+    row = db.execute("SELECT v FROM meta WHERE k='last_full'").fetchone()
+    try:
+        return json.loads(row[0]) if row else None
+    except ValueError:
+        return None
+
+
+# 15 Dec 2026 (user: "Yes fix it i don't want bugs"): a pass cut short by Swiggy's speed limit used to wait the full hour.
+# Now it retries after 10 min, then 20, 40, at most 60 if Swiggy keeps refusing.
+RETRY_MIN = (10, 20, 40, 60)
+
+
+def next_run(stats: dict | None, err: str, started: float, now: float, cut_streak: int) -> tuple[float, int]:
+    """(when the next pass starts, passes cut short in a row). A cut pass = Swiggy refused or the pass crashed."""
+    if err or stats is None or stats.get("error"):
+        wait = RETRY_MIN[min(cut_streak, len(RETRY_MIN) - 1)] * 60
+        return now + wait, cut_streak + 1
+    return max(started + INTERVAL_S, now + 60), 0
+
+
+def _pass_lines(st: dict) -> str:
+    return (f"🔎 {st.get('items', 0):,} products · {st.get('at_alert_pct', 0)} at {ALERT_PCT:g}%+ off (Fashion 80%+) · "
+            f"{st.get('throttled', 0)} throttled\n"
+            f"📂 {st.get('categories', 0)} categories ({st.get('category_source', '?')})"
+            + (f" · ⚠️ empty: {', '.join(st['failed_categories'][:3])}" if st.get('failed_categories') else "") + "\n")
+
+
+def progress_text(started: float, cat_no: int, cat_total: int, cat: str, items: int, sent: int, full: dict | None) -> str:
+    """The card while a pass runs (15 Dec 2026, layout B of the India status)."""
+    hm = lambda t: time.strftime("%H:%M", time.localtime(t))
+    of = f"{cat_no}/{cat_total}" if cat_total else "?"
+    return ("🛒 Instamart\n"
+            f"🔄 {of} categories · {cat[:24]} · since {hm(started)}\n"
+            f"🔎 {items:,} products so far · 🔔 {sent} sent\n"
+            + (f"✅ Last full pass {hm(full['finished'])} · {full.get('items', 0):,} products · 🔔 {full.get('sent', 0)} sent\n"
+               if full else "⏳ First full pass still running\n"))
+
+
+def status_text(stats: dict | None, finished: float, next_at: float, error: str = "", full: dict | None = None) -> str:
+    """The Instamart card. A pass cut short shows why and when it retries, and keeps the last complete pass's numbers
+    (it used to show '0 products · 0 categories (?)' as if the store were empty)."""
+    hm = lambda t: time.strftime("%H:%M", time.localtime(t))
+    head = "🛒 Instamart\n"
+    last = ""
+    if full:
+        last = (f"✅ Last full pass {hm(full['finished'])} ({full.get('secs', 0) // 60} min)\n" + _pass_lines(full)
+                + f"🔔 {full.get('sent', 0)} sent that pass\n")
+    if stats is None:
+        return head + f"🔴 Pass failed {hm(finished)}: {error[:80]} · retry {hm(next_at)}\n" + last
+    if stats.get("error"):
+        cut = (f"🟠 Pass stopped {hm(finished)}: Swiggy's speed limit (after {stats.get('requests', 0)} requests) · "
+               f"retry {hm(next_at)}\n")
+        sent = f"🔔 {stats.get('sent', 0)} sent before it stopped\n" if stats.get("sent") else ""
+        return head + cut + sent + (last or "⏳ No complete pass yet\n")
+    return (head + f"🟢 Last pass {hm(finished)} ({stats.get('secs', 0) // 60} min) · next {hm(next_at)}\n" + _pass_lines(stats)
+            + (f"🤫 first pass: {stats.get('silent', 0)} current deals recorded, not sent\n" if stats.get('silent') else
+               f"🔔 {stats.get('sent', 0)} sent last pass{'' if MODE == 'send' else ' (log only)'}\n"))
+
+
+def write_status(text: str) -> None:
+    try:
+        (BASE / "status" / "status_instamart.txt").write_text(text)
+    except OSError:
+        pass
+
+
+def main() -> None:
+    slog.info("start", alert_pct=ALERT_PCT, pages=PAGES, gap_s=GAP_S, interval_min=INTERVAL_S // 60, mode=MODE)
+    db = db_open()
+    cut_streak = 0
+    while True:
+        started = time.time()
+        stats, err = None, ""
+        try:
+            stats = run_once(db)
+        except Exception as e:
+            err = f"{type(e).__name__}: {e}"
+            slog.error("run_failed", error=err)
+        nxt, cut_streak = next_run(stats, err, started, time.time(), cut_streak)
+        write_status(status_text(stats, time.time(), nxt, err, last_full(db)))
+        slog.info("sleeping", until=time.strftime("%H:%M", time.localtime(nxt)), cut_in_a_row=cut_streak)
+        time.sleep(max(1.0, nxt - time.time()))
+
+
+if __name__ == "__main__":
+    main()

@@ -1,0 +1,42 @@
+# Run by hand (Actions tab -> "Test one request" -> Run workflow). Sends ONE request to Instamart from GitHub's runner
+# and prints whether it got real data, a 429, or CloudFront's empty block. Nothing is sent to Telegram.
+name: Test one request
+
+on:
+  workflow_dispatch:
+
+jobs:
+  test:
+    runs-on: ubuntu-latest
+    timeout-minutes: 5
+    steps:
+      - uses: actions/checkout@v4
+      - uses: actions/setup-python@v5
+        with:
+          python-version: "3.12"
+      - run: pip install -r requirements.txt
+      - name: One request
+        env:
+          IM_STORE_ID: ${{ secrets.IM_STORE_ID }}
+        run: |
+          python - <<'EOF'
+          import json, instamart as im
+          from curl_cffi import requests as cr
+          sid = im.store_id()
+          url = (im.ORIGIN + "/api/instamart/category-listing/v2?categoryName=Chips+and+Namkeens"
+                 "&taxonomyType=taxonomy+10&offset=0&storeId=" + sid + "&primaryStoreId=" + sid + "&secondaryStoreId=")
+          h = {"accept": "*/*", "content-type": "application/json", "x-build-version": im.BUILD,
+               "matcher": im.matcher(), "referer": im.ORIGIN + "/", "origin": im.ORIGIN}
+          r = cr.Session(impersonate="chrome").get(url, headers=h, timeout=25)
+          t = r.text
+          if not t.strip():
+              verdict = "EMPTY - CloudFront block (x-rate-limit=" + r.headers.get("x-rate-limit", "") + ")"
+          else:
+              try:
+                  code = json.loads(t).get("statusCode")
+              except ValueError:
+                  code = "not JSON"
+              verdict = "OK - real data" if code == 0 else "statusCode " + str(code)
+          print("HTTP", r.status_code, "|", len(t), "bytes |", verdict)
+          print("CloudFront edge:", r.headers.get("x-amz-cf-pop", "?"))
+          EOF
