@@ -497,8 +497,10 @@ def fetch_all(client: Client, sid: str, pages: int = PAGES, categories=None, on_
             failed.append(cat)
         # Phones/laptops first: a phone also shown under "Top Deals" must be filed as Mobiles, or device_kind misses it.
         subs = sorted(subs, key=lambda x: x[1].strip().lower() not in DEVICE_SUBS)
-        for fid, fname in subs:
+        slog.info("im_category", n=ci, total=len(categories), category=cat, subcategories=len(subs))
+        for si, (fid, fname) in enumerate(subs, 1):
             page, items_off = 0, "0"
+            sub_items = 0
             for _ in range(pages):
                 url = (f"{ORIGIN}/api/instamart/category-listing/filter/v2?storeId={sid}&primaryStoreId={sid}"
                        f"&secondaryStoreId=&pageNo={page}&offset={page}&page_name=category_listing_filter")
@@ -511,6 +513,7 @@ def fetch_all(client: Client, sid: str, pages: int = PAGES, categories=None, on_
                 for k, it in got.items():
                     if k not in items:
                         items[k] = it
+                        sub_items += 1
                         if on_item:
                             on_item(it)
                 nxt = next_page(d)
@@ -521,6 +524,8 @@ def fetch_all(client: Client, sid: str, pages: int = PAGES, categories=None, on_
                     break  # sorted biggest discount first: the rest of this subcategory is below the alert line
                     # (phones and tablets are read to the end: their alerts don't use % off MRP)
                 page, items_off = nxt
+            if sub_items:
+                slog.info("im_subcategory_done", category=cat, subcategory=fname[:40], items=sub_items, pages=page + 1, total_so_far=len(items))
     if report is not None:
         report.update(categories=len(categories), category_source=source, failed_categories=failed)
     return items
