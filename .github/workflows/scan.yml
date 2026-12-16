@@ -2,10 +2,9 @@
 # so no single IP hits Swiggy's rate limit. Which worker scans what, and each subcategory's minimum % off,
 # come from thresholds.json.
 #
-# Every 30 minutes, scanning 9:00 AM to 12:15 AM IST: GitHub's own schedule (below) has never fired for this repo,
-# so each run also starts the next one itself: the last job waits for the next :00:30/:30:30 IST and dispatches
-# this workflow again. Outside the hours a chained run skips the scan and only keeps the chain going.
-# A run you start by hand (Run workflow button) always scans.
+# Every 30 minutes, all day, at :00 and :30 IST: GitHub's own schedule (below) has never fired for this repo, so
+# each run also starts the next one itself: the last job waits for the next :00:30/:30:30 IST and dispatches this
+# workflow again.
 # To stop the chain: set the repo variable IM_CHAIN = off (or cancel a run while its last job is waiting).
 #
 # Repo settings needed (Settings -> Secrets and variables -> Actions):
@@ -15,12 +14,10 @@ name: Instamart scan
 
 on:
   schedule:
-    - cron: "1,31 4-18 * * *"   # UTC = :01 and :31 IST, 9:31 AM to 12:01 AM
-    - cron: "31 3 * * *"        # 9:01 AM IST
+    - cron: "0,30 * * * *"   # :00 and :30 IST too (IST is UTC+5:30)
   workflow_dispatch:
     inputs:
-      chained:
-        description: "Started by the previous run (scans only 9 AM to 12:15 AM IST)"
+      chained:   # no longer used; still accepted so a run started by an older version of this file is not refused
         type: boolean
         default: false
 
@@ -29,29 +26,8 @@ concurrency:
   cancel-in-progress: false
 
 jobs:
-  gate:
-    runs-on: ubuntu-latest
-    timeout-minutes: 2
-    outputs:
-      scan: ${{ steps.hours.outputs.scan }}
-    steps:
-      - id: hours
-        run: |
-          hm=$(TZ=Asia/Kolkata date +%H%M)
-          if [ "${{ github.event_name }}" = "workflow_dispatch" ] && [ "${{ inputs.chained }}" != "true" ]; then
-            scan=true   # started by hand
-          elif [ "$((10#$hm))" -ge 900 ] || [ "$((10#$hm))" -le 15 ]; then
-            scan=true
-          else
-            scan=false
-          fi
-          echo "IST $hm, event ${{ github.event_name }}, chained '${{ inputs.chained }}': scan=$scan"
-          echo "scan=$scan" >> "$GITHUB_OUTPUT"
-
   scan:
     name: Worker (${{ matrix.worker }})
-    needs: gate
-    if: ${{ needs.gate.outputs.scan == 'true' }}
     runs-on: ubuntu-latest
     timeout-minutes: 15
     strategy:
@@ -115,7 +91,7 @@ jobs:
   # Merges the workers' databases into one instamart.db and keeps it as the "db-backup" release file (the shared
   # database the next run starts from). Download: gh release download db-backup -R <repo>
   backup:
-    needs: [gate, scan]
+    needs: scan
     if: ${{ !cancelled() }}
     runs-on: ubuntu-latest
     timeout-minutes: 40
@@ -124,23 +100,18 @@ jobs:
       actions: write
     steps:
       - uses: actions/checkout@v4
-        if: ${{ needs.gate.outputs.scan == 'true' }}
       - uses: actions/setup-python@v5
-        if: ${{ needs.gate.outputs.scan == 'true' }}
         with:
           python-version: "3.12"
       - uses: actions/download-artifact@v4
-        if: ${{ needs.gate.outputs.scan == 'true' }}
         with:
           pattern: db-*-${{ github.run_attempt }}
           path: parts
       - name: Merge
-        if: ${{ needs.gate.outputs.scan == 'true' }}
         run: |
           ls parts/*/instamart.db
           python merge_db.py instamart.db parts/*/instamart.db
       - name: Replace the release file
-        if: ${{ needs.gate.outputs.scan == 'true' }}
         env:
           GH_TOKEN: ${{ github.token }}
         run: |
@@ -163,5 +134,5 @@ jobs:
           if [ "$others" -gt 0 ]; then
             echo "Another run is already queued or running ($others): not starting a second one"
           else
-            gh workflow run scan.yml --ref main -f chained=true && echo "Next run dispatched"
+            gh workflow run scan.yml --ref main && echo "Next run dispatched"
           fi
