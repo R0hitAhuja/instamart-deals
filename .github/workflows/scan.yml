@@ -19,7 +19,7 @@ jobs:
   scan:
     name: Worker (${{ matrix.worker }})
     runs-on: ubuntu-latest
-    timeout-minutes: 20
+    timeout-minutes: 60
     strategy:
       fail-fast: false
       max-parallel: 7
