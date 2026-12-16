@@ -29,7 +29,7 @@ jobs:
       TZ: Asia/Kolkata
       WORKER: ${{ matrix.worker }}
       USE_BROWSER: "true"
-      IM_GAP_S: "0.5"
+      IM_GAP_S: "1"
       IM_BACKOFF_S: "3"
       IM_MODE: ${{ vars.IM_MODE || 'log' }}
       IM_STORE_ID: ${{ secrets.IM_STORE_ID }}

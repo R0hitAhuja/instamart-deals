@@ -47,9 +47,8 @@ INTERVAL_S = int(os.getenv("IM_INTERVAL_MIN", "60")) * 60
 DB_PATH = os.getenv("DB_PATH", str(BASE / "data" / "instamart.db"))
 IMPERSONATE = os.getenv("IM_IMPERSONATE", "chrome")
 SORT = "discountPercentHighToLow"
-MAX_CONSEC_429 = 6
-# 16 Dec 2026 GitHub fresh worker: at 3s gap one 429 a minute, always 1 in a row, so a short wait is enough.
-BACKOFF_S = float(os.getenv("IM_BACKOFF_S", "15"))
+MAX_CONSEC_429 = 15
+BACKOFF_S = float(os.getenv("IM_BACKOFF_S", "3"))
 
 # curl_cffi identities (local fallback only)
 _IDENTITIES = [
@@ -301,8 +300,9 @@ class BrowserClient:
                 slog.warn("im_throttled", in_a_row=self.consec, status=status)
                 if self.consec >= MAX_CONSEC_429:
                     raise Throttled(f"{self.consec} throttles in a row")
-                # Wait about 3s on 429
-                self.sleep(3 + random.random() * 1.2)
+                # After 5 in a row, wait longer to let the rate window reset
+                wait = (5 + random.random() * 1.5) if self.consec >= 5 else (3 + random.random() * 1.2)
+                self.sleep(wait)
                 continue
             self.consec = 0
             if status != 200:
