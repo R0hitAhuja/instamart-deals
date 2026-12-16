@@ -143,7 +143,8 @@ def _item(prod: dict, v: dict, sid: str, cat: str, sub: str) -> dict | None:
     if in_stock is None:
         in_stock = prod.get("inStock")
     pct = round((1 - offer / mrp) * 100, 1) if mrp > offer else 0.0
-    return {"spin": v["spinId"], "pid": prod.get("productId") or "", "name": v.get("displayName") or prod.get("displayName") or "",
+    return {"spin": v["spinId"], "pid": prod.get("productId") or "", "ppid": prod.get("parentProductId") or "",
+            "name": v.get("displayName") or prod.get("displayName") or "",
             "brand": v.get("brandName") or prod.get("brand") or "", "qty": v.get("quantityDescription") or "",
             "price": offer, "mrp": mrp, "pct": pct, "in": bool(in_stock), "cat": cat, "sub": sub,
             "max_qty": (v.get("cartAllowedQuantity") or {}).get("allowedQuantity")}
@@ -471,14 +472,20 @@ def device_kind(it: dict, db: sqlite3.Connection | None = None) -> str:
 
 
 def fetch_all(client: Client, sid: str, pages: int = PAGES, categories=None, on_item=None, sort: str = SORT,
-              report: dict | None = None) -> dict:
+              report: dict | None = None, plan: list[dict] | None = None) -> dict:
     """Every product seen this pass. on_item(item) is called as each one is read (so alerts go out during the pass).
-    report (if given) gets the category count, where the list came from, and the categories that gave nothing."""
+    report (if given) gets the category count, where the list came from, and the categories that gave nothing.
+    plan (from rules.worker_plan) limits each category to the subcategories this worker owns, and sets each one's
+    minimum % off on its items as it['thr']."""
+    import rules
     items: dict = {}
-    if categories is None:
+    if plan is not None:
+        categories, source = [(p["cat"], p["tt"]) for p in plan], "plan"
+    elif categories is None:
         categories, source = globals()["categories"](client)
     else:
         source = "given"
+    entries = {p["cat"]: p for p in plan or []}
     failed = []
     if report is not None:  # 15 Dec 2026: for the live progress card
         report["categories_total"] = len(categories)
@@ -497,8 +504,20 @@ def fetch_all(client: Client, sid: str, pages: int = PAGES, categories=None, on_
             failed.append(cat)
         # Phones/laptops first: a phone also shown under "Top Deals" must be filed as Mobiles, or device_kind misses it.
         subs = sorted(subs, key=lambda x: x[1].strip().lower() not in DEVICE_SUBS)
-        slog.info("im_category", n=ci, total=len(categories), category=cat, subcategories=len(subs))
-        for si, (fid, fname) in enumerate(subs, 1):
+        entry = entries.get(cat)
+        if entry is not None:
+            subs = [(fid, fname, rules.sub_threshold(entry, fname)) for fid, fname in subs]
+            skipped = [s[1] for s in subs if s[2] is None]
+            subs = [s for s in subs if s[2] is not None]
+            unlisted = [s[1] for s in subs if rules.norm(s[1]) not in entry["subs"]]
+            if unlisted:
+                slog.info("im_unlisted_subcategories", category=cat, names=unlisted[:10], min_pct=entry["fallback"])
+        else:
+            subs = [(fid, fname, None) for fid, fname in subs]
+            skipped = []
+        slog.info("im_category", n=ci, total=len(categories), category=cat, subcategories=len(subs),
+                  other_workers=len(skipped))
+        for si, (fid, fname, thr) in enumerate(subs, 1):
             page, items_off = 0, "0"
             sub_items = 0
             for _ in range(pages):
@@ -511,6 +530,8 @@ def fetch_all(client: Client, sid: str, pages: int = PAGES, categories=None, on_
                     break
                 got = parse_items(d, sid, cat, fname)
                 for k, it in got.items():
+                    if thr is not None:
+                        it["thr"] = thr
                     if k not in items:
                         items[k] = it
                         sub_items += 1
@@ -519,7 +540,7 @@ def fetch_all(client: Client, sid: str, pages: int = PAGES, categories=None, on_
                 nxt = next_page(d)
                 if not got or not nxt:
                     break
-                line = CATEGORY_ALERT_PCT.get(cat, ALERT_PCT)  # Fashion: 80, so it stops at 75 (user, 15 Dec)
+                line = thr if thr is not None else CATEGORY_ALERT_PCT.get(cat, ALERT_PCT)
                 if fname.strip().lower() not in DEVICE_SUBS and max(i["pct"] for i in got.values()) < line - STOP_MARGIN:
                     break  # sorted biggest discount first: the rest of this subcategory is below the alert line
                     # (phones and tablets are read to the end: their alerts don't use % off MRP)
@@ -538,7 +559,10 @@ def db_open(path: str = DB_PATH) -> sqlite3.Connection:
     db = sqlite3.connect(path)
     db.execute("""CREATE TABLE IF NOT EXISTS items (spin TEXT PRIMARY KEY, pid TEXT, name TEXT, qty TEXT, cat TEXT, sub TEXT,
                   price REAL, mrp REAL, pct REAL, in_stock INTEGER, low REAL, first_seen REAL, last_seen REAL,
-                  alerted_price REAL, alert_ts REAL)""")
+                  alerted_price REAL, alert_ts REAL, ckey TEXT)""")
+    if "ckey" not in {r[1] for r in db.execute("PRAGMA table_info(items)")}:
+        db.execute("ALTER TABLE items ADD COLUMN ckey TEXT")
+    db.execute("CREATE INDEX IF NOT EXISTS items_ckey ON items (ckey)")
     db.execute("CREATE TABLE IF NOT EXISTS meta (k TEXT PRIMARY KEY, v TEXT)")
     # 15 Dec 2026 (user chose "Amazon style" price history): one row per stretch at the same price, not one per check,
     # so ~16,000 products x 24 passes a day stays small.
@@ -600,23 +624,45 @@ def seeded(db: sqlite3.Connection) -> bool:
 
 
 def record(db: sqlite3.Connection, it: dict, now: float) -> None:
-    db.execute("""INSERT INTO items (spin, pid, name, qty, cat, sub, price, mrp, pct, in_stock, low, first_seen, last_seen)
-                  VALUES (?,?,?,?,?,?,?,?,?,?,?,?,?)
+    import rules
+    db.execute("""INSERT INTO items (spin, pid, name, qty, cat, sub, price, mrp, pct, in_stock, low, first_seen, last_seen, ckey)
+                  VALUES (?,?,?,?,?,?,?,?,?,?,?,?,?,?)
                   ON CONFLICT(spin) DO UPDATE SET pid=excluded.pid, name=excluded.name, qty=excluded.qty, cat=excluded.cat,
                   sub=excluded.sub, price=excluded.price, mrp=excluded.mrp, pct=excluded.pct, in_stock=excluded.in_stock,
-                  low=MIN(COALESCE(items.low, excluded.price), excluded.price), last_seen=excluded.last_seen""",
+                  low=MIN(COALESCE(items.low, excluded.price), excluded.price), last_seen=excluded.last_seen,
+                  ckey=excluded.ckey""",
                (it["spin"], it["pid"], it["name"], it["qty"], it["cat"], it["sub"], it["price"], it["mrp"], it["pct"],
-                int(it["in"]), it["price"], now, now))
+                int(it["in"]), it["price"], now, now, rules.variant_key(it)))
 
 
 def alert_pct(it: dict) -> float:
-    return CATEGORY_ALERT_PCT.get(it.get("cat") or "", ALERT_PCT)
+    """The item's subcategory minimum (from thresholds.json, set while scanning), else the old category default."""
+    return it.get("thr") or CATEGORY_ALERT_PCT.get(it.get("cat") or "", ALERT_PCT)
+
+
+def alert_block(it: dict) -> str:
+    """Why an in-stock item is not a deal, or '' if it is: under its subcategory minimum, under its brand's minimum
+    (brands with made-up MRPs need 85-95%), or over its brand's price cap."""
+    import rules
+    if it["pct"] < alert_pct(it):
+        return "below_min"
+    b = rules.brand_threshold(it)
+    if b and it["pct"] < b[1]:
+        return f"brand_min:{b[0]}"
+    cap = rules.brand_price_cap(it)
+    if cap and it["price"] > cap[1]:
+        return f"brand_cap:{cap[0]}"
+    return ""
 
 
 def should_alert(db: sqlite3.Connection, it: dict) -> bool:
-    if not it["in"] or it["pct"] < alert_pct(it):
+    """A deal is sent once per product, counting all its sizes and colours together, and again only when the price
+    is DROP_AGAIN_PCT lower than the cheapest price already alerted for it."""
+    import rules
+    if not it["in"] or alert_block(it):
         return False
-    row = db.execute("SELECT alerted_price FROM items WHERE spin=?", (it["spin"],)).fetchone()
+    row = db.execute("SELECT MIN(alerted_price) FROM items WHERE alerted_price IS NOT NULL AND (spin=? OR ckey=?)",
+                     (it["spin"], rules.variant_key(it))).fetchone()
     return not row or row[0] is None or it["price"] <= row[0] * (1 - DROP_AGAIN_PCT / 100)
 
 

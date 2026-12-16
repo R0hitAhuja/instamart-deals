@@ -1,5 +1,10 @@
-# Multi-runner Instamart scan: each worker scans a subset of categories on its own runner (own IP),
-# so no single IP hits Swiggy's rate limit.
+# Multi-runner Instamart scan: each worker scans its own subcategories on its own runner (own IP),
+# so no single IP hits Swiggy's rate limit. Which worker scans what, and each subcategory's minimum % off,
+# come from thresholds.json.
+#
+# Every 15 minutes: GitHub's own schedule (below) has never fired for this repo, so each run also starts the next
+# one itself: the last job waits for the next :00/:15/:30/:45 IST and dispatches this workflow again.
+# To stop the chain: set the repo variable IM_CHAIN = off (or cancel a run while its last job is waiting).
 #
 # Repo settings needed (Settings -> Secrets and variables -> Actions):
 #   Secrets:   IN_TELEGRAM_BOT_TOKEN, IN_TELEGRAM_CHAT_ID, IM_STORE_ID, IM_PINCODE
@@ -22,9 +27,9 @@ jobs:
     timeout-minutes: 15
     strategy:
       fail-fast: false
-      max-parallel: 7
+      max-parallel: 9
       matrix:
-        worker: [fresh, grocery, munchies, beverages, personal, household, lifestyle]
+        worker: [fresh, grocery, treats, munchies, beverages, personal, lifestyle, household, clearance]
     env:
       TZ: Asia/Kolkata
       WORKER: ${{ matrix.worker }}
@@ -46,28 +51,24 @@ jobs:
       - name: Install Chromium for Playwright
         run: python -m playwright install chromium --with-deps
 
-      - name: Restore database
-        uses: actions/cache/restore@v4
-        with:
-          path: data
-          key: instamart-db-${{ matrix.worker }}-${{ github.run_id }}
-          restore-keys: instamart-db-${{ matrix.worker }}-
+      # The shared database: every worker starts from the same merged file, so an alert sent by any worker in any
+      # earlier run (or an earlier attempt of this run) is known to all of them.
+      - name: Download shared database
+        env:
+          GH_TOKEN: ${{ github.token }}
+        run: |
+          mkdir -p data
+          gh release download db-backup -p instamart.db -D data --clobber -R "${{ github.repository }}" \
+            && ls -l data/instamart.db || echo "No shared database yet: starting empty"
 
       - name: Scan ${{ matrix.worker }}
         run: python -u scan.py ${{ matrix.worker }}
-
-      - name: Save database
-        if: always()
-        uses: actions/cache/save@v4
-        with:
-          path: data
-          key: instamart-db-${{ matrix.worker }}-${{ github.run_id }}
 
       - name: Keep the log
         if: always()
         uses: actions/upload-artifact@v4
         with:
-          name: instamart-log-${{ matrix.worker }}-${{ github.run_id }}
+          name: instamart-log-${{ matrix.worker }}-${{ github.run_id }}-${{ github.run_attempt }}
           path: logs/
           retention-days: 7
           if-no-files-found: ignore
@@ -76,20 +77,22 @@ jobs:
         if: always()
         uses: actions/upload-artifact@v4
         with:
-          name: db-${{ matrix.worker }}
+          name: db-${{ matrix.worker }}-${{ github.run_attempt }}
           path: data/instamart.db
           retention-days: 1
           if-no-files-found: ignore
+          overwrite: true
 
-  # Merges the 7 workers' databases into one instamart.db and keeps it as the "db-backup" release file
-  # (replaced every run; release files never expire). Download: gh release download db-backup -R <repo>
+  # Merges the workers' databases into one instamart.db and keeps it as the "db-backup" release file (the shared
+  # database the next run starts from). Download: gh release download db-backup -R <repo>
   backup:
     needs: scan
-    if: always()
+    if: ${{ !cancelled() }}
     runs-on: ubuntu-latest
-    timeout-minutes: 10
+    timeout-minutes: 25
     permissions:
       contents: write
+      actions: write
     steps:
       - uses: actions/checkout@v4
       - uses: actions/setup-python@v5
@@ -97,7 +100,7 @@ jobs:
           python-version: "3.12"
       - uses: actions/download-artifact@v4
         with:
-          pattern: db-*
+          pattern: db-*-${{ github.run_attempt }}
           path: parts
       - name: Merge
         run: |
@@ -110,3 +113,21 @@ jobs:
           gh release view db-backup >/dev/null 2>&1 || gh release create db-backup --title "Database backup" \
             --notes "All workers merged into one instamart.db, replaced after every scan."
           gh release upload db-backup instamart.db --clobber
+
+      - name: Start the next run at the next quarter hour
+        if: ${{ !cancelled() && vars.IM_CHAIN != 'off' }}
+        env:
+          GH_TOKEN: ${{ github.token }}
+          GH_REPO: ${{ github.repository }}
+        run: |
+          now=$(date +%s)
+          next=$(( (now / 900 + 1) * 900 + 30 ))
+          echo "Waiting $(( next - now ))s, until $(TZ=Asia/Kolkata date -d @$next +%H:%M:%S) IST"
+          sleep $(( next - now ))
+          others=$(gh run list -w scan.yml -L 20 --json databaseId,status \
+            --jq "[.[] | select(.databaseId != ${{ github.run_id }}) | select(.status != \"completed\")] | length")
+          if [ "$others" -gt 0 ]; then
+            echo "Another run is already queued or running ($others): not starting a second one"
+          else
+            gh workflow run scan.yml --ref main && echo "Next run dispatched"
+          fi
