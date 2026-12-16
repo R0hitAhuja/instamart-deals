@@ -155,9 +155,11 @@ def subcategories(data) -> list[tuple[str, str]]:
     t = json.dumps(data)
     out = []
     for m in re.finditer(r'"deepLink": "/api/v1/instamart/category_listing_filter\?([^"]+)"', t):
-        q = up.parse_qs(m.group(1))
-        if q.get("filterId") and q.get("filterName"):
-            pair = (q["filterId"][0], q["filterName"][0])
+        # The link is not escaped: "filterName=Tubs+&+Party+Packs&filterId=..." -- an '&' inside the name would end it
+        # early with parse_qs ("Tubs "), so the name is everything between filterName= and &filterId=.
+        n = re.search(r"(?:^|&)filterName=(.*?)&filterId=([^&]+)", m.group(1))
+        if n:
+            pair = (up.unquote_plus(n.group(2)), up.unquote_plus(n.group(1)))
             if pair not in out:
                 out.append(pair)
     return out
@@ -489,12 +491,20 @@ def fetch_all(client: Client, sid: str, pages: int = PAGES, categories=None, on_
     failed = []
     if report is not None:  # 15 Dec 2026: for the live progress card
         report["categories_total"] = len(categories)
-    for ci, (cat, tt) in enumerate(categories, 1):
+    queue, retried = list(enumerate(categories, 1)), set()
+    while queue:
+        ci, (cat, tt) = queue.pop(0)
         if report is not None:
             report["category_no"] = ci
         data = client.call("GET", f"{ORIGIN}/api/instamart/category-listing/v2?categoryName={up.quote(cat)}"
                                   f"&taxonomyType={up.quote(tt)}&offset=0&storeId={sid}&primaryStoreId={sid}&secondaryStoreId=")
         if not data:
+            if cat not in retried:  # usually 3 throttles in a row on this one request: try once more at the end
+                retried.add(cat)
+                slog.warn("im_category_retry_later", category=cat)
+                queue.append((ci, (cat, tt)))
+                client.sleep(8)
+                continue
             slog.warn("im_category_failed", category=cat)
             failed.append(cat)
             continue

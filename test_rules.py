@@ -56,6 +56,33 @@ class Plan(unittest.TestCase):
         self.assertEqual(rules.sub_threshold(fresh["Fresh Vegetables"], "leafy  and seasonings!"), 60)
 
 
+class Scanning(unittest.TestCase):
+    def test_subcategory_name_with_ampersand(self):
+        link = ("/api/v1/instamart/category_listing_filter?categoryName=Ice+Creams&filterName=Tubs+&+Party+Packs"
+                "&filterId=6903b0c295d8230001064c89&taxonomyType=taxonomy+10&offset=0")
+        data = {"cards": [{"deepLink": link}, {"deepLink": link.replace("Tubs+&+Party+Packs", "Cones").replace("c89", "c8a")}]}
+        self.assertEqual(instamart.subcategories(data), [("6903b0c295d8230001064c89", "Tubs & Party Packs"),
+                                                         ("6903b0c295d8230001064c8a", "Cones")])
+
+    def test_failed_category_retried_once(self):
+        calls = []
+
+        class C:
+            stats = {}
+            def sleep(self, s): pass
+            def call(self, method, url, body=None):
+                calls.append(url)
+                if "category-listing/v2" in url and "Sweet" in url and sum("Sweet" in u for u in calls) == 1:
+                    return None  # first try throttled out
+                if "category-listing/v2" in url:
+                    return {"cards": [{"deepLink": "/api/v1/instamart/category_listing_filter?filterName=A&filterId=1"}]}
+                return None
+        report = {}
+        instamart.fetch_all(C(), "1", categories=[("Sweet Corner", "taxonomy 10"), ("Chocolates", "taxonomy 10")], report=report)
+        self.assertEqual(sum("Sweet" in u for u in calls), 2)
+        self.assertNotIn("Sweet Corner", report["failed_categories"] if report.get("failed_categories") else [])
+
+
 class Brands(unittest.TestCase):
     def test_brand_minimum(self):
         self.assertEqual(rules.brand_threshold(item("Bersache Slipper Beige - 8 UK", 299, 1999, "Bersache")), ("Bersache", 90))
