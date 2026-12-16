@@ -28,7 +28,8 @@ jobs:
     env:
       TZ: Asia/Kolkata
       WORKER: ${{ matrix.worker }}
-      IM_GAP_S: "3"
+      IM_GAP_S: "5"
+      IM_BACKOFF_S: "15"
       IM_MODE: ${{ vars.IM_MODE || 'log' }}
       IM_STORE_ID: ${{ secrets.IM_STORE_ID }}
       IM_PINCODE: ${{ secrets.IM_PINCODE }}

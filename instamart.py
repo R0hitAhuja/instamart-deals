@@ -45,6 +45,8 @@ DB_PATH = os.getenv("DB_PATH", str(BASE / "data" / "instamart.db"))
 IMPERSONATE = os.getenv("IM_IMPERSONATE", "chrome")
 SORT = "discountPercentHighToLow"
 MAX_CONSEC_429 = 6
+# 16 Dec 2026 GitHub fresh worker: at 3s gap one 429 a minute, always 1 in a row, so a short wait is enough.
+BACKOFF_S = float(os.getenv("IM_BACKOFF_S", "15"))
 
 # Rotate browser identities so Swiggy's fingerprinting sees different TLS/HTTP2 signatures each pass and after throttles.
 _IDENTITIES = [
@@ -243,7 +245,7 @@ class Client:
                     raise Throttled(f"{self.consec} throttles in a row")
                 if self.consec == 3:
                     self._rotate()
-                self.sleep(45)
+                self.sleep(BACKOFF_S)
                 continue
             self.consec = 0
             if r.status_code != 200:
