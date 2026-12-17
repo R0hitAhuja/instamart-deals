@@ -13,7 +13,10 @@ jobs:
 
       - name: Connect to India
         run: |
-          sudo nordvpn connect India --city Mumbai || sudo nordvpn connect India || sudo nordvpn connect in
+          sudo systemctl start nordvpnd || sudo nordvpnd &
+          sleep 3
+          sudo nordvpn login --token "${{ secrets.NORDVPN_TOKEN }}"
+          sudo nordvpn connect India || sudo nordvpn connect in || echo "WARN: VPN connect failed"
           sleep 8
           echo "--- IP check ---"
           curl -s ifconfig.me
