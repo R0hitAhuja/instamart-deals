@@ -29,8 +29,10 @@ jobs:
           python-version: "3.12"
           cache: pip
       - run: pip install -r requirements.txt
-      - name: Install Chromium for Playwright
-        run: python -m playwright install chromium --with-deps
+      - name: Install Google Chrome for Playwright
+        run: |
+          python -m playwright install chrome --with-deps
+          python -m playwright install chromium --with-deps
 
       - name: Restore browser profile cache
         uses: actions/cache@v4

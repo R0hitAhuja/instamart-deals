@@ -64,7 +64,7 @@ async (args) => {
     return Array.from(new Uint8Array(hashBuffer)).map(b => b.toString(16).padStart(2, '0')).join('');
   }
 
-  const storeId = getCookie('store_id') || '';
+  const storeId = getCookie('store_id') || 'c48dd700-4314-4cc1-bffa-e1344e0298dc';
   const xsrfToken = getCookie('XSRF-TOKEN') || '';
   const csrfSecret = getCookie('csrfSecret') || '';
   const sessionId = getCookie('session_id') || generateUUID();
@@ -214,9 +214,10 @@ class ZeptoBrowser:
         profile_dir = str(BASE / "chrome_profile")
         self._ctx = self._pw.chromium.launch_persistent_context(
             profile_dir,
+            channel='chrome',
             headless=True,
             args=['--no-sandbox', '--disable-setuid-sandbox', '--disable-blink-features=AutomationControlled',
-                  '--disable-dev-shm-usage', '--disable-gpu'],
+                  '--disable-dev-shm-usage', '--disable-gpu', '--disable-web-security'],
             user_agent='Mozilla/5.0 (Windows NT 10.0; Win64; x64) AppleWebKit/537.36 (KHTML, like Gecko) Chrome/131.0.0.0 Safari/537.36',
             viewport={'width': 1366, 'height': 768},
             geolocation={'latitude': lat, 'longitude': lng} if lat and lng else None,
@@ -230,7 +231,7 @@ class ZeptoBrowser:
         self._page = self._ctx.pages[0] if self._ctx.pages else self._ctx.new_page()
         slog.info("zp_browser_navigating", url="zepto.com")
         try:
-            resp = self._page.goto('https://www.zepto.com', wait_until='networkidle', timeout=35000)
+            resp = self._page.goto('https://www.zepto.com', wait_until='load', timeout=35000)
             status = resp.status if resp else None
             slog.info("zp_browser_loaded", status=status)
         except Exception as e:
