@@ -1,0 +1,40 @@
+name: VPN test
+on: workflow_dispatch
+
+jobs:
+  test:
+    runs-on: ubuntu-latest
+    timeout-minutes: 10
+    steps:
+      - name: Install NordVPN
+        run: |
+          curl -sSf https://downloads.nordcdn.com/apps/linux/install.sh | sudo bash
+          sudo nordvpn login --token "${{ secrets.NORDVPN_TOKEN }}"
+
+      - name: Connect to India
+        run: |
+          sudo nordvpn connect India
+          sleep 8
+          echo "--- IP check ---"
+          curl -s ifconfig.me
+          echo ""
+          echo "--- country ---"
+          curl -s ipinfo.io/country
+
+      - name: Test Zepto homepage
+        run: |
+          echo "--- Zepto curl ---"
+          curl -s -o /dev/null -w "status=%{http_code} size=%{size_download}" \
+            -H "User-Agent: Mozilla/5.0 (Windows NT 10.0; Win64; x64) AppleWebKit/537.36 (KHTML, like Gecko) Chrome/131.0.0.0 Safari/537.36" \
+            "https://www.zeptonow.com/"
+          echo ""
+          echo "--- Zepto API test ---"
+          curl -s -o /dev/null -w "status=%{http_code} size=%{size_download}" \
+            -H "User-Agent: Mozilla/5.0 (Windows NT 10.0; Win64; x64) AppleWebKit/537.36 (KHTML, like Gecko) Chrome/131.0.0.0 Safari/537.36" \
+            -H "accept: */*" \
+            "https://www.zeptonow.com/cn/snacks-munchies/chips-crisps/cid/d2c2a144-43cd-43e5-b308-92628fa68596/scid/df4f5100-c02f-4906-83b8-ddb744081a7a"
+          echo ""
+
+      - name: Disconnect
+        if: always()
+        run: sudo nordvpn disconnect || true
