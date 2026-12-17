@@ -5,7 +5,7 @@ Usage: python merge_db.py OUT.db IN1.db [IN2.db ...]
 items: one row per product; where two workers saw it, the most recently seen row wins, and the cheapest alerted
        price from any worker is kept (so no worker's alert is lost and re-sent).
 runs:  price history from every worker; a stretch several workers extended keeps its latest end.
-meta:  'seeded' is kept only if every worker was seeded.
+meta:  'seeded' is kept if any worker was seeded.
 """
 import sqlite3
 import sys
@@ -46,11 +46,14 @@ def merge(out: str, inputs: list[str]) -> dict:
         seeded.append(db.execute(f"SELECT v FROM {src}.meta WHERE k='seeded'").fetchone())
         db.commit()
         db.execute(f"DETACH DATABASE {src}")
-    if seeded and all(seeded):
-        db.execute("INSERT OR REPLACE INTO meta (k, v) VALUES ('seeded', ?)", (max(s[0] for s in seeded),))
+    # 17 Dec 2026: kept if ANY worker was seeded. With "every worker", one worker whose download of the shared file
+    # failed (so it started empty) made the whole next run silent.
+    done = [s[0] for s in seeded if s]
+    if done:
+        db.execute("INSERT OR REPLACE INTO meta (k, v) VALUES ('seeded', ?)", (max(done),))
     db.commit()
     stats = {"workers": len(inputs), "items": db.execute("SELECT COUNT(*) FROM items").fetchone()[0],
-             "runs": db.execute("SELECT COUNT(*) FROM runs").fetchone()[0], "seeded": bool(seeded and all(seeded))}
+             "runs": db.execute("SELECT COUNT(*) FROM runs").fetchone()[0], "seeded": bool(done)}
     db.execute("VACUUM")
     db.close()
     return stats

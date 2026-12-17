@@ -20,8 +20,12 @@ def worker_plan(worker: str) -> list[dict]:
     plan = []
     for cat, subs in wd["categories"].items():
         owner = DATA["owners"].get(cat) == worker
+        # 17 Dec 2026: the owner's fallback used to catch other workers' listed subcategories too (household scanned
+        # lifestyle's Cookware at 70 instead of 85, and both sent the same headphones). Those are now left alone.
+        taken = {norm(s) for w, od in DATA["workers"].items() if w != worker
+                 for s in od["categories"].get(cat, {})}
         plan.append({"cat": cat, "tt": DATA["taxonomy"][cat], "subs": {norm(s): float(t) for s, t in subs.items()},
-                     "fallback": float(wd["default"]) if owner else None})
+                     "fallback": float(wd["default"]) if owner else None, "taken": taken})
     return plan
 
 
@@ -32,7 +36,9 @@ def known_categories() -> set[str]:
 def sub_threshold(entry: dict, sub: str) -> float | None:
     """Min % off for this live subcategory in this worker's plan entry, or None if another worker scans it."""
     t = entry["subs"].get(norm(sub))
-    return t if t is not None else entry["fallback"]
+    if t is not None:
+        return t
+    return None if norm(sub) in entry.get("taken", ()) else entry["fallback"]
 
 
 # ---------- brand rules ----------

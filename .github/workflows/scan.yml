@@ -65,10 +65,20 @@ jobs:
       - name: Download shared database
         env:
           GH_TOKEN: ${{ github.token }}
+        # Tried 3 times. If the file exists but cannot be downloaded, this worker stops: starting empty would treat
+        # every current deal as new (or, unseeded, record them without sending). The other workers carry on.
         run: |
           mkdir -p data
-          gh release download db-backup -p instamart.db -D data --clobber -R "${{ github.repository }}" \
-            && ls -l data/instamart.db || echo "No shared database yet: starting empty"
+          for try in 1 2 3; do
+            if gh release download db-backup -p instamart.db -D data --clobber -R "${{ github.repository }}"; then
+              ls -l data/instamart.db; exit 0
+            fi
+            sleep 10
+          done
+          if gh release view db-backup -R "${{ github.repository }}" --json assets --jq '.assets[].name' | grep -qx instamart.db; then
+            echo "::error::The shared database exists but could not be downloaded: not scanning"; exit 1
+          fi
+          echo "No shared database yet: starting empty"
 
       - name: Scan ${{ matrix.worker }}
         run: python -u scan.py ${{ matrix.worker }}
