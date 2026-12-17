@@ -3,6 +3,7 @@ import json
 import os
 import tempfile
 import unittest
+from unittest import mock
 
 os.environ.setdefault("LOG_DIR", tempfile.mkdtemp())
 os.environ["IM_STORE_ID"] = "1"
@@ -29,15 +30,16 @@ class Compare(unittest.TestCase):
 
     def test_new_category(self):
         pages = all_ok()
-        pages["petsupplies"] = ("ok", ["Dog Food", "Cat Food"])
-        f = audit.compare(live_list() + [("Pet Supplies", "IM Meatsy")], pages, CONF)
-        self.assertEqual(f["new_categories"], [f"Pet Supplies (2 subcategories) -> {rules.CATCH_ALL} at 70%"])
+        pages["gardenstore"] = ("ok", ["Seeds", "Pots"])
+        f = audit.compare(live_list() + [("Garden Store", "IM Meatsy")], pages, CONF)
+        self.assertEqual(f["new_categories"], [f"Garden Store (2 subcategories) -> {rules.CATCH_ALL} at 70%"])
 
     def test_builtin_category_keeps_its_name(self):
         pages = all_ok()
-        pages["paancorner"] = ("ok", ["Mouth Fresheners"])
-        f = audit.compare(live_list(), pages, CONF)
-        self.assertTrue(f["new_categories"][0].startswith("Paan Corner (1 subcategories)"))
+        pages["testcorner"] = ("ok", ["Mouth Fresheners"])
+        with mock.patch.object(audit.instamart, "CATEGORIES", audit.instamart.CATEGORIES + [("Test Corner", "taxonomy 10")]):
+            f = audit.compare(live_list(), pages, CONF)  # in the built-in list only, not in Instamart's live list
+        self.assertTrue(f["new_categories"][0].startswith("Test Corner (1 subcategories)"))
 
     def test_new_subcategory_goes_to_owner(self):
         pages = all_ok()
@@ -78,16 +80,23 @@ class Compare(unittest.TestCase):
 class Report(unittest.TestCase):
     def test_first_check_sends_everything(self):
         text = audit.report({"new_categories": ["A"], "gone_subcategories": ["B / C (x, 70%)"]}, None, (40, 300), True)
-        self.assertIn("first check", text)
-        self.assertIn("- A", text)
-        self.assertIn("- B / C", text)
+        self.assertIn("First check", text)
+        self.assertIn("• A", text)
+        self.assertIn("• B › C", text)
 
     def test_only_new_findings_later(self):
         prev = {"new_categories": ["A"]}
         self.assertEqual(audit.report({"new_categories": ["A"]}, prev, (40, 300), True), "")
         text = audit.report({"new_categories": ["A", "Z"]}, prev, (40, 300), True)
-        self.assertIn("- Z", text)
-        self.assertNotIn("- A", text)
+        self.assertIn("• Z", text)
+        self.assertNotIn("• A", text)
+
+    def test_says_when_something_is_not_scanned(self):
+        ok = audit.report({"new_subcategories": ["X / Y -> treats at 70%"]}, None, (40, 300), True)
+        self.assertIn("• X › Y  (treats, 70%)", ok)
+        self.assertIn("Everything Instamart shows is being scanned", ok)
+        bad = audit.report({"gone_categories": ["Masalas (main worker grocery)"]}, None, (40, 300), True)
+        self.assertIn("NOT being scanned", bad)
 
     def test_unreadable_list_is_said(self):
         text = audit.report({"new_subcategories": ["X / Y -> w at 70%"]}, None, (40, 300), False)

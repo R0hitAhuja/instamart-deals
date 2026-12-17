@@ -32,7 +32,11 @@
   "Fashion": "IM Meatsy",
   "Cleaners and Repellents": "IM Meatsy",
   "Makeup": "taxonomy 14",
-  "Sexual Wellness": "taxonomy 14"
+  "Sexual Wellness": "taxonomy 14",
+  "Pet Supplies": "IM Meatsy",
+  "Puja Store": "IM Meatsy",
+  "Sports and Fitness": "IM Meatsy",
+  "Paan Corner": "taxonomy 10"
  },
  "owners": {
   "Fresh Vegetables": "fresh",
@@ -66,7 +70,11 @@
   "Fashion": "clearance",
   "Cleaners and Repellents": "household",
   "Makeup": "clearance",
-  "Sexual Wellness": "clearance"
+  "Sexual Wellness": "clearance",
+  "Pet Supplies": "household",
+  "Puja Store": "household",
+  "Sports and Fitness": "household",
+  "Paan Corner": "household"
  },
  "workers": {
   "fresh": {
@@ -77,18 +85,17 @@
      "Fresh Vegetables": 60,
      "Leafy and Seasonings": 60,
      "Exotic Vegetables": 60,
-     "nectr": 60,
      "Premium Produce": 60,
      "Pooja & Festive": 60,
      "Certified Organics": 60,
      "Frozen Vegetables": 60,
      "Bouquet & Plants": 60,
-     "Cuts and sprouts": 60
+     "Cuts and sprouts": 60,
+     "Fresh Fruits": 60
     },
     "Fresh Fruits": {
      "Fresh Fruits": 60,
      "Seasonal Fruits": 60,
-     "nectr": 60,
      "Premium Produce": 60,
      "Exotic Fruits": 60,
      "Cut Fruits and Juices": 60,
@@ -96,13 +103,13 @@
      "Certified Organics": 60,
      "Frozen Fruits": 60,
      "Bouquet & Plants": 60,
-     "Cuts and sprouts": 60
+     "Cuts and sprouts": 60,
+     "Fresh Vegetables": 60
     },
     "Dairy, Bread and Eggs": {
      "Milk": 60,
      "Bread and Buns": 60,
      "Paneer and Tofu": 60,
-     "Fresh Bakery": 60,
      "Cheese": 60,
      "Eggs": 60,
      "Top Deals": 60,
@@ -119,12 +126,13 @@
      "Fresh Chicken": 60,
      "Fresh Seafood": 60,
      "Fresh Mutton": 60,
-     "Top Deals": 60,
      "Ready to Cook": 60,
      "Meat Combos": 60,
      "Dry Fish": 60,
      "Frozen Food": 60,
-     "Plant Based Meat": 60
+     "Plant Based Meat": 60,
+     "Eggs": 60,
+     "Newly Added": 60
     }
    }
   },
@@ -146,7 +154,9 @@
      "Soya Chunk & Badi": 60,
      "Other Flours": 60,
      "Millets & Daliya": 60,
-     "Ready to Cook Flour Mix": 60
+     "Ready to Cook Flour Mix": 60,
+     "Great Saving packs": 60,
+     "Premium Range": 60
     },
     "Oils and Ghee": {
      "Sunflower & Other Oils": 60,
@@ -160,7 +170,8 @@
      "Blended Oils": 60,
      "Cold-pressed Oils": 60,
      "Olive Oils": 60,
-     "Premium Brands": 60
+     "Premium Brands": 60,
+     "Great Saving packs": 60
     },
     "Masalas": {
      "Powdered Spices": 60,
@@ -174,22 +185,28 @@
      "Pickles & Chutney": 60,
      "Herbs & Seasoning": 60,
      "Coconut Milk & Powder": 60,
-     "Top Deals": 60
+     "Top Deals": 60,
+     "Great Saving packs": 60,
+     "Premium Range": 60
     },
     "Cereals and Breakfast": {
      "Oats": 60,
      "Energy Bars": 60,
      "Muesli & Granola": 60,
      "High protein oats & museli": 60,
-     "Regional Favourites": 60,
      "Ready Mixes": 60,
      "Kids Cereals": 60,
      "Flakes": 60,
      "Batters": 60,
      "Pancake Mixes": 60,
      "Masala Oats": 60,
-     "Seeds and trail Mixes": 60,
-     "Crazy Deals": 60
+     "Crazy Deals": 60,
+     "Chocolate Spreads": 60,
+     "Dry Fruits and Nuts": 60,
+     "Honey": 60,
+     "Hot Beverages": 60,
+     "Jams": 60,
+     "Peanut Butters": 60
     }
    }
   },
@@ -242,7 +259,11 @@
      "Chikki": 70,
      "Rasmalai": 70,
      "Gulkand & Paan": 70,
-     "Dessert Mixes": 70
+     "Dessert Mixes": 70,
+     "Baking Needs": 70,
+     "Flavoured Cakes": 70,
+     "Icecream Cakes": 70,
+     "Plum cakes": 70
     },
     "Biscuits and Cakes": {
      "Cakes & Pies": 70,
@@ -250,16 +271,14 @@
      "Cookies": 70,
      "Marie & Digestive": 70,
      "Salted & Plain": 70,
-     "Wafers": 70,
      "Regional Favourites": 70,
      "Healthy Snacking": 70,
      "Gift Boxes": 70,
      "Baking Ingredients": 70,
      "Gourmet collection": 70,
      "Pancake Mixes": 70,
-     "Fresh Bakery": 70,
-     "Rusk": 70,
-     "Dessert Mixes": 70
+     "Regular & Glucose": 70,
+     "Wafers, rusk & crackers": 70
     }
    }
   },
@@ -270,17 +289,13 @@
     "Chips and Namkeens": {
      "Chips and Crisps": 70,
      "Bhujia and Namkeens": 70,
-     "Palm Oil Free": 70,
      "Indian Snacks": 70,
-     "Baked and Roasted": 70,
-     "Nuts": 70,
      "Puffs and Crunchies": 70,
      "Makhana & Dry Fruits": 70,
      "Healthy Snacking": 70,
      "Nachos": 70,
      "Popcorn": 70,
      "Fasting Snacks": 70,
-     "Regional Favourites": 70,
      "Party Packs": 70,
      "Gift Hampers": 70,
      "Sweet Treats": 70
@@ -319,7 +334,9 @@
      "Makhana and Seeds": 70,
      "Nuts and Seeds Mix": 70,
      "Dried Fruits and Berries": 70,
-     "Premium dry Fruits": 70
+     "Premium dry Fruits": 70,
+     "Great Saving packs": 70,
+     "Premium Range": 70
     }
    }
   },
@@ -382,7 +399,13 @@
      "Immunity & Energy Boosters": 70,
      "Gummies": 70,
      "Weight Management": 70,
-     "Superfoods": 70
+     "Superfoods": 70,
+     "Allergy, Cough & Cold": 70,
+     "Bone, Joint & Pain Relief": 70,
+     "Dry Fruits & Nuts": 70,
+     "Eye, Ear & Nose Care": 70,
+     "Infections & First Aid": 70,
+     "Skin & Hair Care": 70
     }
    }
   },
@@ -411,11 +434,11 @@
      "Mens Deos": 70,
      "Womens Deos": 70,
      "Women Hair Removal cream": 70,
-     "Roll on": 70,
      "Women Trimmers & Razors": 70,
-     "Lip care": 70,
      "Multi groomers": 70,
-     "After Shave": 70
+     "After Shave": 70,
+     "Moisturizing Creams": 70,
+     "Sunscreen": 70
     },
     "Hair Care": {
      "Hair Oils and Serums": 70,
@@ -511,7 +534,8 @@
      "Wipes & Scrubs": 70,
      "Kitchen Cleaning": 70,
      "Bathroom Cleaning": 70,
-     "Floor Cleaners": 70
+     "Floor Cleaners": 70,
+     "Garbage Bags": 70
     },
     "Home and Kitchen": {
      "Premium Storage Brands": 85,
@@ -548,7 +572,11 @@
      "Top Deals": 89,
      "Electric Kettles": 75,
      "Smart & Streaming Devices": 89
-    }
+    },
+    "Pet Supplies": {},
+    "Puja Store": {},
+    "Sports and Fitness": {},
+    "Paan Corner": {}
    }
   },
   "clearance": {
@@ -586,7 +614,8 @@
      "Outdoor Toys": 89,
      "Tiffin & Lunch boxes": 89,
      "Scooters and Ride ons": 89,
-     "Bags": 89
+     "Bags": 89,
+     "Cute Stationery": 89
     },
     "Baby Care": {
      "Baby Diapers": 89,
@@ -599,7 +628,8 @@
      "Travel Needs & Baby Gears": 89,
      "Baby Pharma": 89,
      "Clothes & Accessories": 89,
-     "Mom Care": 89
+     "Mom Care": 89,
+     "Switch": 89
     },
     "Makeup": {
      "Lips": 89,
@@ -614,7 +644,8 @@
      "Lubricants": 89,
      "Massagers": 89,
      "Enhancers": 89,
-     "Gift Kits": 89
+     "Gift Kits": 89,
+     "Intimate Lingerie": 89
     }
    }
   }

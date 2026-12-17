@@ -13,6 +13,7 @@ Usage: python audit.py STATE.json [SCAN_LOGS_DIR]
 import glob
 import json
 import os
+import re
 import sys
 from collections import defaultdict
 
@@ -78,7 +79,7 @@ def compare(live_cats: list[tuple[str, str]] | None, pages: dict[str, tuple[str,
             if live is None or key not in live:
                 f["gone_categories"].append(f"{name} (main worker {e['owner']})")
             continue
-        live_subs = {rules.norm(s): s for s in subs}
+        live_subs = {rules.norm(s): s.strip() for s in subs}
         w, m = owner_min(e)
         for k, s in live_subs.items():
             if k not in e["subs"]:
@@ -112,13 +113,20 @@ def failed_all_day(log_dir: str) -> list[str]:
                   if len(runs[w]) >= 3 and r >= runs[w])
 
 
+# 17 Dec 2026 (user: "the msg should look more understandable and with some icons/emojis")
 TITLES = {
-    "new_categories": "New categories (scanned at the default minimum until you set one):",
-    "new_subcategories": "New subcategories (scanned by the category's main worker at its minimum):",
-    "gone_categories": "Gone or renamed categories (in our settings, not on Instamart: NOT scanned):",
-    "gone_subcategories": "Gone or renamed subcategories (in our settings, not on Instamart: NOT scanned):",
-    "failed_all_day": "Failed in every scan run in the last 24 hours:",
+    "new_categories": "🆕 New categories\n✅ Already scanned automatically, at the default minimum:",
+    "new_subcategories": "🆕 New subcategories\n✅ Already scanned automatically, by the category's worker at its minimum:",
+    "gone_categories": "🚫 Categories that disappeared\n❗ These are NOT scanned (renamed or removed by Instamart):",
+    "gone_subcategories": "🗑️ Old subcategory names Instamart no longer shows\nℹ️ Nothing lost: their products appear under the new names:",
+    "failed_all_day": "❌ Failed in every scan in the last 24 hours\n❗ These were NOT scanned today:",
 }
+
+
+def _pretty(x: str) -> str:
+    """'Cat / Sub -> worker at 70%' -> 'Cat › Sub  (worker, 70%)'; other findings just get the › arrow."""
+    x = x.replace(" / ", " › ")
+    return re.sub(r" -> (\w+) at ([\d.]+%)$", r"  (\1, \2)", x)
 
 
 def report(findings: dict, prev: dict | None, checked: tuple[int, int], live_read: bool) -> str:
@@ -130,16 +138,21 @@ def report(findings: dict, prev: dict | None, checked: tuple[int, int], live_rea
         if prev is not None:
             items = [x for x in items if x not in set(prev.get(k, []))]
         if items:
-            lines += ["", title] + [f"- {x}" for x in items[:25]] + ([f"- ... and {len(items) - 25} more"] if len(items) > 25 else [])
+            lines += ["", title] + [f"  • {_pretty(x)}" for x in items[:25]] + (
+                [f"  • … and {len(items) - 25} more"] if len(items) > 25 else [])
     if not lines:
         return ""
-    head = "Instamart daily category check" + (" (first check: everything found)" if prev is None else " (new since last check)")
-    foot = [f"", f"Checked {checked[0]} categories, {checked[1]} subcategories."]
+    head = ["🧭 Instamart daily category check",
+            "📋 First check: everything found" if prev is None else "📋 What changed since yesterday"]
+    missed = findings.get("gone_categories") or findings.get("failed_all_day")
+    foot = ["", f"🔎 Checked {checked[0]} categories and {checked[1]} subcategories.",
+            "⚠️ Some categories are NOT being scanned: see ❗ above." if missed else
+            "👍 Everything Instamart shows is being scanned."]
     if not live_read:
-        foot.append("Instamart's category list could not be read: new categories may be missing.")
+        foot.append("⚠️ Instamart's category list could not be read today: new categories may be missing.")
     if findings.get("unread"):
-        foot.append(f"Could not read (throttled): {', '.join(findings['unread'][:10])}")
-    return "\n".join([head] + lines + foot)
+        foot.append(f"⏳ Could not read (busy): {', '.join(findings['unread'][:10])}")
+    return "\n".join(head + lines + foot)
 
 
 def main() -> None:
