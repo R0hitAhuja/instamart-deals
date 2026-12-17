@@ -244,6 +244,7 @@ class ZeptoBrowser:
         self._replies: list = []
         self._ready = None
         self.signed_in = False
+        self._last_status = None
         self._sub_call = None  # (url, headers) of one SUBCATEGORY call the app made, replayed for paging
 
     def start(self) -> bool:
@@ -316,12 +317,13 @@ class ZeptoBrowser:
             h.update(self._store_headers())
         route.continue_(headers=h)
 
-    def _location_debug(self, pin: str) -> None:
-        """Why no PIN suggestion: yes/no facts and counts only (the repo's logs are public, so no address text)."""
+    def _location_debug(self, pin: str, step: str) -> None:
+        """Why the location step failed: yes/no facts and counts only (the repo's logs are public, so no address text)."""
         try:
             facts = self._page.evaluate(
                 """(pin) => {
-                    const t = document.body.innerText || '';
+                    const t = (document.body && document.body.innerText) || '';
+                    const html = document.documentElement.outerHTML;
                     const lines = t.split('\\n').map(s => s.trim()).filter(Boolean);
                     const box = document.querySelector('input[placeholder*="address" i]');
                     return {
@@ -333,20 +335,33 @@ class ZeptoBrowser:
                         lines_pin_and_india: lines.filter(s => s.includes(pin) && /India/.test(s)).length,
                         says_unavailable: /not available|unavailable|not serviceable|coming soon|outside india/i.test(t),
                         says_no_results: /no result|not found|couldn.t find/i.test(t),
-                        bot_check: /awsWaf|captcha|verify you are human/i.test(document.documentElement.innerHTML.slice(0, 20000)),
+                        bot_check: /awsWaf|captcha|verify you are human/i.test(html.slice(0, 20000)),
+                        html_len: html.length,
+                        title_has_zepto: /zepto/i.test(document.title),
+                        host: location.host,
+                        has_select_location: t.includes('Select Location'),
+                        has_login: /\\bLogin\\b/.test(t),
+                        has_categories: /Fruits|Dairy|Munchies/.test(t),
+                        access_denied: /access denied|forbidden|blocked|request could not be satisfied/i.test(t),
                     };
                 }""", pin)
-            slog.warn("zp_location_debug", **facts)
+            slog.warn("zp_location_debug", step=step, status=self._last_status, **facts)
         except Exception as e:
             slog.warn("zp_location_debug", error=_clean_error(e))
 
     def _set_location(self, pin: str) -> None:
         page = self._page
-        page.goto(HOME, wait_until="load", timeout=45000)
+        resp = page.goto(HOME, wait_until="load", timeout=45000)
+        self._last_status = resp.status if resp else None
+        page.wait_for_timeout(3000)
         jar = {c["name"]: c["value"] for c in self._ctx.cookies()}
         if not stores_from_cookie(jar.get("serviceability", "")):
             loc = page.get_by_text("Select Location").first
-            loc.wait_for(timeout=40000)
+            try:
+                loc.wait_for(timeout=40000)
+            except Exception:
+                self._location_debug(pin, step="select_location_button")
+                raise
             loc.click()
             box = page.get_by_placeholder("Search a new address")
             box.click()
@@ -355,7 +370,7 @@ class ZeptoBrowser:
             try:
                 sug.wait_for(timeout=20000)
             except Exception:
-                self._location_debug(pin)
+                self._location_debug(pin, step="pin_suggestion")
                 raise
             sug.click()
             page.wait_for_timeout(random.randint(4000, 6000))
