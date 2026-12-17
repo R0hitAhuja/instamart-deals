@@ -162,6 +162,26 @@ class Pass(unittest.TestCase):
         served = [k for a, k in warn.call_args_list if a and a[0] == "im_served_location"]
         self.assertTrue(served and served[0]["wrong_city"])
 
+    def test_coordinates_never_logged(self):
+        """The repo's logs are public: the location may be checked but never written out."""
+        bad = cat_page([], lat=10.5012345, lng=70.5012345)  # no subcategories: its reply gets logged
+        c = FakeClient({"Masalas": cat_page([("1", "A")], lat=10.5012345, lng=70.5012345), "Spices": bad}, {})
+        logged = []
+        rec = lambda *a, **k: logged.append(repr((a, k)))
+        env = {"IM_LAT": "10.5012345", "IM_LNG": "70.5012345", "IM_ADDRESS": "Test Street"}
+        with mock.patch.dict(os.environ, env), mock.patch.object(instamart.slog, "info", rec), \
+                mock.patch.object(instamart.slog, "warn", rec):
+            instamart.fetch_all(c, "1", categories=[("Masalas", "taxonomy 5"), ("Spices", "taxonomy 5")])
+            bc = instamart.BrowserClient(gap_s=0, sleep=lambda s: None)
+            with mock.patch.dict(sys.modules, fake_playwright(FakePage([]), [])):
+                bc._ensure_browser()
+        self.assertTrue(any("im_location_set" in x for x in logged))
+        self.assertTrue(any("im_category_failed" in x for x in logged))
+        logged.append(instamart._safe({"a": "x?latitude=10.5012345&longitude=70.5012345", "lat": 10.5012345, "lng": 70.5012345}))
+        for x in logged:
+            for v in ("10.50", "70.50", "Test Street"):
+                self.assertNotIn(v, x)
+
     def test_right_city_not_flagged(self):
         c = FakeClient({"Masalas": cat_page([("1", "A")])}, {})
         with mock.patch.dict(os.environ, {"IM_LAT": "10.5012345", "IM_LNG": "70.5012345"}), \

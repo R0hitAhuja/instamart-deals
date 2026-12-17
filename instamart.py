@@ -181,6 +181,11 @@ def next_page(data) -> tuple[int, str] | None:
         return None
 
 
+def _safe(data) -> str:
+    """The start of a reply for the log, with any coordinates blanked (the repo's logs are public)."""
+    return re.sub(r"(lat|lng|latitude|longitude)(['\"]?\s*[=:]\s*)-?[\d.]+", r"\1\2?", str(data))[:120] if data else "none"
+
+
 class Throttled(Exception):
     pass
 
@@ -257,7 +262,7 @@ class BrowserClient:
             loc = {"address": addr, "lat": float(lat), "lng": float(lng), "id": "", "annotation": addr, "name": ""}
             ctx.add_cookies([{"name": "userLocation", "value": up.quote(json.dumps(loc, separators=(",", ":"))),
                               "domain": "instamart.in", "path": "/"}])
-            slog.info("im_location_set", lat=round(float(lat), 3), lng=round(float(lng), 3))
+            slog.info("im_location_set", set="yes")  # never the coordinates: the repo's logs are public
         else:
             slog.warn("im_location_missing", why="IM_LAT/IM_LNG not set: Instamart will use its default city")
         self._page = ctx.new_page()
@@ -514,11 +519,11 @@ def fetch_all(client: Client, sid: str, pages: int = PAGES, categories=None, on_
             # "rpc error: code = Internal desc = error fetching collection"): try once more at the end.
             if cat not in retried:
                 retried.add(cat)
-                slog.warn("im_category_retry_later", category=cat, reply=str(data)[:120] if data else "none")
+                slog.warn("im_category_retry_later", category=cat, reply=_safe(data))
                 queue.append((ci, (cat, tt)))
                 client.sleep(8)
                 continue
-            slog.warn("im_category_failed", category=cat, reply=str(data)[:120] if data else "none")
+            slog.warn("im_category_failed", category=cat, reply=_safe(data))
             failed.append(cat)
             continue
         if not served_logged:
@@ -527,8 +532,8 @@ def fetch_all(client: Client, sid: str, pages: int = PAGES, categories=None, on_
             want = os.getenv("IM_LAT"), os.getenv("IM_LNG")
             if m:
                 far = all(want) and (abs(float(m.group(1)) - float(want[0])) > 0.2 or abs(float(m.group(2)) - float(want[1])) > 0.2)
-                (slog.warn if far else slog.info)("im_served_location", lat=round(float(m.group(1)), 3),
-                                                  lng=round(float(m.group(2)), 3), wrong_city=far)
+                # Only whether it matches, never the coordinates (17 Dec 2026: the repo's logs are public)
+                (slog.warn if far else slog.info)("im_served_location", wrong_city=far)
         # Phones/laptops first: a phone also shown under "Top Deals" must be filed as Mobiles, or device_kind misses it.
         subs = sorted(subs, key=lambda x: x[1].strip().lower() not in DEVICE_SUBS)
         entry = entries.get(cat)
