@@ -111,7 +111,7 @@ jobs:
     timeout-minutes: 40
     permissions:
       contents: write
-      actions: write
+      actions: write   # starts the next scan run, and the daily category check
     steps:
       - uses: actions/checkout@v4
       - uses: actions/setup-python@v5
@@ -143,6 +143,10 @@ jobs:
           next=$(( (now / 1800 + 1) * 1800 + 30 ))   # IST is UTC+5:30, so half hours line up
           echo "Waiting $(( next - now ))s, until $(TZ=Asia/Kolkata date -d @$next +%H:%M:%S) IST"
           sleep $(( next - now ))
+          # once a day, at the 03:00 IST slot (quietest time), also start the daily category check (audit.yml)
+          if [ "$(TZ=Asia/Kolkata date -d @$next +%H%M)" = "0300" ]; then
+            gh workflow run audit.yml --ref main && echo "Daily category check dispatched" || echo "::warning::category check not started"
+          fi
           others=$(gh run list -w scan.yml -L 20 --json databaseId,status \
             --jq "[.[] | select(.databaseId != ${{ github.run_id }}) | select(.status != \"completed\")] | length")
           if [ "$others" -gt 0 ]; then
