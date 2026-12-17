@@ -229,25 +229,41 @@ class ZeptoBrowser:
         self._page = self._ctx.new_page()
         slog.info("zp_browser_navigating", url="zepto.com")
         try:
-            resp = self._page.goto('https://www.zepto.com', wait_until='load', timeout=35000)
+            resp = self._page.goto('https://www.zepto.com', wait_until='networkidle', timeout=35000)
             status = resp.status if resp else None
             slog.info("zp_browser_loaded", status=status)
         except Exception as e:
             slog.warn("zp_browser_nav_warning", error=str(e)[:120])
+            try:
+                resp = self._page.goto('https://www.zepto.com', wait_until='load', timeout=20000)
+                slog.info("zp_browser_loaded_fallback", status=resp.status if resp else None)
+            except Exception:
+                pass
 
         cookie_ready = False
-        for i in range(15):
+        for i in range(25):
             self._page.wait_for_timeout(1000)
             try:
                 cookies = {c['name'] for c in self._ctx.cookies()}
                 if 'XSRF-TOKEN' in cookies or 'csrfSecret' in cookies:
                     cookie_ready = True
-                    slog.info("zp_session_ready", after_s=i + 1)
+                    slog.info("zp_session_ready", after_s=i + 1, source="context")
+                    break
+                cs = self._page.evaluate("() => document.cookie || ''")
+                if 'XSRF-TOKEN' in cs or 'csrfSecret' in cs:
+                    cookie_ready = True
+                    slog.info("zp_session_ready", after_s=i + 1, source="dom")
                     break
             except Exception:
                 continue
+
         if not cookie_ready:
-            slog.warn("zp_session_fallback", why="cookies not detected after 15s")
+            slog.warn("zp_session_fallback", why="cookies not detected after 25s")
+            self._page.reload(wait_until='networkidle', timeout=20000)
+            self._page.wait_for_timeout(5000)
+            cookies = {c['name'] for c in self._ctx.cookies()}
+            if 'XSRF-TOKEN' in cookies or 'csrfSecret' in cookies:
+                slog.info("zp_session_ready", after_s=30, source="reload")
 
     def scan_category(self, cat: str) -> list[dict]:
         self._ensure()
