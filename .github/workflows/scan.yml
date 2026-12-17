@@ -147,6 +147,8 @@ jobs:
           if [ "$(TZ=Asia/Kolkata date -d @$next +%H%M)" = "0300" ]; then
             gh workflow run audit.yml --ref main && echo "Daily category check dispatched" || echo "::warning::category check not started"
           fi
+          # also start the Zepto scan each time
+          gh workflow run zepto.yml --ref main && echo "Zepto scan dispatched" || echo "::warning::Zepto scan not started"
           others=$(gh run list -w scan.yml -L 20 --json databaseId,status \
             --jq "[.[] | select(.databaseId != ${{ github.run_id }}) | select(.status != \"completed\")] | length")
           if [ "$others" -gt 0 ]; then

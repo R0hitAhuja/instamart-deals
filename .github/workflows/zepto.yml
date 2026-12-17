@@ -1,0 +1,87 @@
+# Zepto deal scanner: one runner, every 30 minutes (chained from the Instamart backup job).
+# Uses the same Telegram channel and location secrets as Instamart.
+#
+# Repo settings needed (same as Instamart):
+#   Secrets: IN_TELEGRAM_BOT_TOKEN, IN_TELEGRAM_CHAT_ID, IM_LAT, IM_LNG
+#   Variables: IM_MODE = send
+name: Zepto scan
+
+on:
+  workflow_dispatch:
+
+jobs:
+  scan:
+    name: Zepto
+    runs-on: ubuntu-latest
+    timeout-minutes: 15
+    env:
+      TZ: Asia/Kolkata
+      WORKER: zepto
+      ZP_MODE: ${{ vars.IM_MODE || 'log' }}
+      ZP_LAT: ${{ secrets.IM_LAT }}
+      ZP_LNG: ${{ secrets.IM_LNG }}
+      IN_TELEGRAM_BOT_TOKEN: ${{ secrets.IN_TELEGRAM_BOT_TOKEN }}
+      IN_TELEGRAM_CHAT_ID: ${{ secrets.IN_TELEGRAM_CHAT_ID }}
+    steps:
+      - uses: actions/checkout@v4
+      - uses: actions/setup-python@v5
+        with:
+          python-version: "3.12"
+          cache: pip
+      - run: pip install -r requirements.txt
+      - name: Install Chromium for Playwright
+        run: python -m playwright install chromium --with-deps
+
+      - name: Download Zepto database
+        env:
+          GH_TOKEN: ${{ github.token }}
+        run: |
+          mkdir -p data
+          gh release download db-backup -p zepto.db -D data --clobber -R "${{ github.repository }}" || echo "No Zepto database yet: starting empty"
+
+      - name: Scan
+        run: python -u zepto_scan.py
+
+      - name: Keep the log
+        if: always()
+        uses: actions/upload-artifact@v4
+        with:
+          name: zepto-log-${{ github.run_id }}-${{ github.run_attempt }}
+          path: logs/
+          retention-days: 7
+          if-no-files-found: ignore
+
+      - name: Upload database for backup
+        if: always()
+        uses: actions/upload-artifact@v4
+        with:
+          name: zepto-db-${{ github.run_attempt }}
+          path: data/zepto.db
+          retention-days: 1
+          if-no-files-found: ignore
+          overwrite: true
+
+  backup:
+    needs: scan
+    if: ${{ !cancelled() }}
+    runs-on: ubuntu-latest
+    timeout-minutes: 5
+    permissions:
+      contents: write
+    steps:
+      - uses: actions/download-artifact@v4
+        with:
+          name: zepto-db-${{ github.run_attempt }}
+          path: parts
+      - name: Upload to release
+        env:
+          GH_TOKEN: ${{ github.token }}
+        run: |
+          if [ -f parts/zepto.db ]; then
+            gh release view db-backup -R "${{ github.repository }}" >/dev/null 2>&1 || \
+              gh release create db-backup --title "Database backup" --notes "Shared databases." -R "${{ github.repository }}"
+            gh release upload db-backup parts/zepto.db --clobber -R "${{ github.repository }}"
+            echo "Zepto database uploaded"
+          else
+            echo "No Zepto database to upload"
+          fi
