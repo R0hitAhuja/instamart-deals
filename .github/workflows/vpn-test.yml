@@ -13,8 +13,7 @@ jobs:
 
       - name: Connect to India
         run: |
-          sudo nordvpn set technology nordlynx
-          sudo nordvpn connect India Mumbai
+          sudo nordvpn connect India --city Mumbai || sudo nordvpn connect India || sudo nordvpn connect in
           sleep 8
           echo "--- IP check ---"
           curl -s ifconfig.me
