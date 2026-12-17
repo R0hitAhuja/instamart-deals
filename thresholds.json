@@ -573,10 +573,69 @@
      "Electric Kettles": 75,
      "Smart & Streaming Devices": 89
     },
-    "Pet Supplies": {},
-    "Puja Store": {},
-    "Sports and Fitness": {},
-    "Paan Corner": {}
+    "Pet Supplies": {
+     "Cat Food": 70,
+     "Cat Litter": 70,
+     "Dog Food": 70,
+     "Newly Added": 70,
+     "Pet Accessories & Toys": 70,
+     "Pet Grooming and Supplements": 70,
+     "Pet Treats": 70,
+     "Premium range": 70,
+     "Top deals": 70
+    },
+    "Puja Store": {
+     "Agarbatti & Stand": 70,
+     "Camphor & Matchbox": 70,
+     "Dhoop": 70,
+     "Diya & Baati": 70,
+     "Dry Fruits": 70,
+     "Flowers & Betel Leaves": 70,
+     "Fresh Fruits": 70,
+     "Ghee & Oil": 70,
+     "Hawan Needs": 70,
+     "Idols & Books": 70,
+     "Kalash & Gangajal": 70,
+     "Mandir Decor": 70,
+     "Puja Cloth": 70,
+     "Puja Thali": 70,
+     "Sambrani Cups": 70,
+     "Sweets": 70,
+     "Tika, Thread & Mala": 70
+    },
+    "Sports and Fitness": {
+     "5 MM Yoga Mat": 70,
+     "Badminton, Squash, Lawn Tennis & Table Tennis": 70,
+     "Basketball, Football & Volleyball": 70,
+     "Chess, Carrom, Darts": 70,
+     "Cricket": 70,
+     "Cycling, Skating & Others": 70,
+     "Exclusive Top Brands": 70,
+     "Foldable Yoga Mat": 70,
+     "Gym & Sports Supports": 70,
+     "Gym Accessories": 70,
+     "Newly Added": 70,
+     "Outdoor Kids Toys": 70,
+     "Outdoor Plastic Toys": 70,
+     "Pain and Wound Management": 70,
+     "Pickle Ball": 70,
+     "Pro-Grade Badminton": 70,
+     "Table Tennis": 70,
+     "Yoga & Meditation": 70
+    },
+    "Paan Corner": {
+     "Ashtray": 70,
+     "Flavour Cigarettes": 70,
+     "Flavoured Hookah": 70,
+     "Gum and Mint": 70,
+     "Hookah Needs": 70,
+     "Lighters": 70,
+     "Nicotine Alternatives": 70,
+     "Paan and Mouth Fresheners": 70,
+     "Regular Cigarettes": 70,
+     "Rolling Tobacco": 70,
+     "Smoking Accessories": 70
+    }
    }
   },
   "clearance": {
