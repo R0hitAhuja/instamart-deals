@@ -1,0 +1,32 @@
+{
+ "_note": "Alert when a product's discount is at least its category's %. Brands listed in thresholds.json 'brands' (Instamart's inflated-MRP brands) need their own higher % here too. Set 17 Dec by the user: Fruits & Veg 80, staples 70, packaged & personal 70, electronics/toys/baby/sexual wellness/stationery 90.",
+ "default": 70,
+ "categories": {
+  "Fruits Vegetables": 80,
+  "Atta Rice Oil Dals": 70,
+  "Masala Dry Fruits More": 70,
+  "Dairy Bread Eggs": 70,
+  "Meats Fish Eggs": 70,
+  "Breakfast Sauces": 70,
+  "Sweet Cravings": 70,
+  "Biscuits": 70,
+  "Ice Creams": 70,
+  "Munchies": 70,
+  "Packaged Food": 70,
+  "Frozen Food": 70,
+  "Cold Drinks Juices": 70,
+  "Tea Coffee": 70,
+  "Pharma Wellness": 70,
+  "Bath Body": 70,
+  "Skincare": 70,
+  "Fragrances Grooming": 70,
+  "Cleaning Essentials": 70,
+  "Paan Corner": 70,
+  "Electronics Appliances": 90,
+  "Mobile Accessories": 90,
+  "Toys Sports": 90,
+  "Baby Care": 90,
+  "Sexual Wellness": 90,
+  "Stationery Books": 90
+ }
+}

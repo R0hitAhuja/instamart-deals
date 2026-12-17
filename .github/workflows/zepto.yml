@@ -1,0 +1,76 @@
+# Zepto catalogue scan: one runner reads every subcategory of the stores that deliver to our PIN, signed in
+# (a signed-in Zepto web session lists whole subcategories; logged out it stops at 32 products each).
+# Manual runs only for now (Actions -> Zepto scan -> Run workflow).
+#
+# Repo settings needed (Settings -> Secrets and variables -> Actions):
+#   Secrets:   IM_PINCODE (shared with Instamart), ZP_SESSION (the Zepto login: on your PC run
+#              python zepto_login.py --saved --github <owner/repo>), IN_TELEGRAM_BOT_TOKEN, IN_TELEGRAM_CHAT_ID
+#   Variables: ZP_MODE = send to send alerts. Unset = dry run: every alert it would send is listed in the log
+#              (zp_deal lines) and nothing goes to Telegram.
+# Thresholds: zepto_thresholds.json (per category) and the brand bars in thresholds.json.
+name: Zepto scan
+
+on:
+  workflow_dispatch:
+
+concurrency:
+  group: zepto-scan
+  cancel-in-progress: false
+
+jobs:
+  scan:
+    runs-on: ubuntu-latest
+    timeout-minutes: 150   # a full pass is ~90 min at 3.5 s per page (faster gets 429s)
+    permissions:
+      contents: write      # keeps the database as a release file
+    env:
+      TZ: Asia/Kolkata
+      WORKER: zepto
+      ZP_MODE: ${{ vars.ZP_MODE || 'log' }}
+      ZP_PINCODE: ${{ secrets.IM_PINCODE }}
+      ZP_SESSION: ${{ secrets.ZP_SESSION }}
+      IN_TELEGRAM_BOT_TOKEN: ${{ secrets.IN_TELEGRAM_BOT_TOKEN }}
+      IN_TELEGRAM_CHAT_ID: ${{ secrets.IN_TELEGRAM_CHAT_ID }}
+    steps:
+      - uses: actions/checkout@v4
+      - uses: actions/setup-python@v5
+        with:
+          python-version: "3.12"
+          cache: pip
+      - run: pip install -r requirements.txt
+      - name: Check Google Chrome (Zepto's bot check refuses Playwright's own Chromium)
+        run: google-chrome --version
+
+      - name: Download the Zepto database
+        env:
+          GH_TOKEN: ${{ github.token }}
+        run: |
+          mkdir -p data
+          if gh release download db-backup -p zepto.db -D data --clobber -R "${{ github.repository }}"; then
+            ls -l data/zepto.db
+          elif gh release view db-backup -R "${{ github.repository }}" --json assets --jq '.assets[].name' | grep -qx zepto.db; then
+            echo "::error::zepto.db exists but could not be downloaded: not scanning"; exit 1
+          else
+            echo "No Zepto database yet: starting empty"
+          fi
+
+      - name: Scan Zepto
+        run: python -u zepto_scan.py
+
+      - name: Keep the log
+        if: always()
+        uses: actions/upload-artifact@v4
+        with:
+          name: zepto-log-${{ github.run_id }}-${{ github.run_attempt }}
+          path: logs/
+          retention-days: 7
+          if-no-files-found: ignore
+
+      - name: Keep the database
+        if: success()
+        env:
+          GH_TOKEN: ${{ github.token }}
+        run: |
+          gh release view db-backup >/dev/null 2>&1 || gh release create db-backup --title "Database backup" \
+            --notes "Shared databases, replaced after every scan."
+          gh release upload db-backup data/zepto.db --clobber
