@@ -30,7 +30,7 @@ jobs:
   scan:
     name: Worker (${{ matrix.worker }})
     runs-on: ubuntu-latest
-    timeout-minutes: 15
+    timeout-minutes: 25   # midday passes wait longer on throttles; still ends before the next half hour
     strategy:
       fail-fast: false
       max-parallel: 9

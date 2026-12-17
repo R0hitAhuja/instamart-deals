@@ -47,8 +47,13 @@ INTERVAL_S = int(os.getenv("IM_INTERVAL_MIN", "60")) * 60
 DB_PATH = os.getenv("DB_PATH", str(BASE / "data" / "instamart.db"))
 IMPERSONATE = os.getenv("IM_IMPERSONATE", "chrome")
 SORT = "discountPercentHighToLow"
-MAX_CONSEC_429 = 15
-BACKOFF_S = float(os.getenv("IM_BACKOFF_S", "3"))
+MAX_CONSEC_429 = 20  # this many throttles in a row (about 4 requests that gave up) ends the pass
+BACKOFF_S = float(os.getenv("IM_BACKOFF_S", "3"))  # curl_cffi fallback only
+# Browser client, 17 Dec 2026 (user: "2. this is good 3. good"): midday throttling reached 41% of requests and skipped
+# categories. A throttled request now waits 3, 6, 12, then 20 s before giving up (was 3 tries ~4 s apart), and each
+# throttle doubles the gap between requests (up to GAP_MAX_S); each success brings it back toward IM_GAP_S.
+THROTTLE_WAITS_S = (3, 6, 12, 20)
+GAP_MAX_S = 6.0
 
 # curl_cffi identities (local fallback only)
 _IDENTITIES = [
@@ -233,7 +238,7 @@ class BrowserClient:
     because requests come from a real browser session."""
 
     def __init__(self, gap_s: float = GAP_S, sleep=time.sleep):
-        self.gap = gap_s
+        self.gap = self.base_gap = gap_s  # self.gap grows on throttles (up to GAP_MAX_S) and shrinks back on successes
         self.sleep = sleep
         self.stats = {"requests": 0, "ok": 0, "throttled": 0, "errors": 0}
         self.consec = 0
@@ -285,9 +290,16 @@ class BrowserClient:
             pass
         self._page = self._browser = self._pw = None
 
+    def _slower(self):
+        self.gap = min(GAP_MAX_S, max(self.gap * 2, self.base_gap + 1))
+
+    def _faster(self):
+        self.gap = max(self.base_gap, self.gap * 0.85)
+
     def call(self, method: str, url: str, body: dict | None = None):
         self._ensure_browser()
-        for attempt in range(3):
+        waits = list(THROTTLE_WAITS_S)
+        for attempt in range(len(THROTTLE_WAITS_S) + 1):
             wait = self.last + self.gap * random.uniform(0.85, 1.15) - time.time()
             if wait > 0:
                 self.sleep(wait)
@@ -315,14 +327,19 @@ class BrowserClient:
             if status in (429, 403, 202) or '"statusCode":429' in text[:80]:
                 self.stats["throttled"] += 1
                 self.consec += 1
-                slog.warn("im_throttled", in_a_row=self.consec, status=status)
+                self._slower()
                 if self.consec >= MAX_CONSEC_429:
+                    slog.warn("im_throttled", in_a_row=self.consec, status=status, gap_s=round(self.gap, 1))
                     raise Throttled(f"{self.consec} throttles in a row")
-                # After 5 in a row, wait longer to let the rate window reset
-                wait = (5 + random.random() * 1.5) if self.consec >= 5 else (3 + random.random() * 1.2)
+                if not waits:
+                    slog.warn("im_throttled", in_a_row=self.consec, status=status, gap_s=round(self.gap, 1), gave_up=True)
+                    return None
+                wait = waits.pop(0) * random.uniform(0.85, 1.15)
+                slog.warn("im_throttled", in_a_row=self.consec, status=status, gap_s=round(self.gap, 1), wait_s=round(wait))
                 self.sleep(wait)
                 continue
             self.consec = 0
+            self._faster()
             if status != 200:
                 self.stats["errors"] += 1
                 slog.warn("im_http", status=status, url=url[:120])
