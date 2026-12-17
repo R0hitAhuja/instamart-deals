@@ -209,24 +209,25 @@ class ZeptoBrowser:
             return
         from playwright.sync_api import sync_playwright
         self._pw = sync_playwright().start()
-        self._browser = self._pw.chromium.launch(
-            headless=True,
-            args=['--no-sandbox', '--disable-setuid-sandbox', '--disable-blink-features=AutomationControlled',
-                  '--disable-dev-shm-usage', '--disable-gpu']
-        )
         lat = float(os.getenv("ZP_LAT") or os.getenv("IM_LAT") or "0")
         lng = float(os.getenv("ZP_LNG") or os.getenv("IM_LNG") or "0")
-        self._ctx = self._browser.new_context(
+        profile_dir = str(BASE / "chrome_profile")
+        self._ctx = self._pw.chromium.launch_persistent_context(
+            profile_dir,
+            headless=True,
+            args=['--no-sandbox', '--disable-setuid-sandbox', '--disable-blink-features=AutomationControlled',
+                  '--disable-dev-shm-usage', '--disable-gpu'],
             user_agent='Mozilla/5.0 (Windows NT 10.0; Win64; x64) AppleWebKit/537.36 (KHTML, like Gecko) Chrome/131.0.0.0 Safari/537.36',
             viewport={'width': 1366, 'height': 768},
             geolocation={'latitude': lat, 'longitude': lng} if lat and lng else None,
             permissions=['geolocation'] if lat and lng else []
         )
+        self._browser = None
         if lat and lng:
             slog.info("zp_location_set", set="yes")
         else:
             slog.warn("zp_location_missing", why="ZP_LAT/ZP_LNG (or IM_LAT/IM_LNG) not set: Zepto will use its default city")
-        self._page = self._ctx.new_page()
+        self._page = self._ctx.pages[0] if self._ctx.pages else self._ctx.new_page()
         slog.info("zp_browser_navigating", url="zepto.com")
         try:
             resp = self._page.goto('https://www.zepto.com', wait_until='networkidle', timeout=35000)
@@ -288,8 +289,8 @@ class ZeptoBrowser:
 
     def close(self):
         try:
-            if self._browser:
-                self._browser.close()
+            if self._ctx:
+                self._ctx.close()
             if self._pw:
                 self._pw.stop()
         except Exception:

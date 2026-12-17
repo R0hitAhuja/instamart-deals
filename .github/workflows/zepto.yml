@@ -32,6 +32,13 @@ jobs:
       - name: Install Chromium for Playwright
         run: python -m playwright install chromium --with-deps
 
+      - name: Restore browser profile cache
+        uses: actions/cache@v4
+        with:
+          path: chrome_profile
+          key: zepto-chrome-profile-${{ github.run_id }}
+          restore-keys: zepto-chrome-profile-
+
       - name: Download Zepto database
         env:
           GH_TOKEN: ${{ github.token }}
