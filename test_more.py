@@ -252,7 +252,6 @@ class Browser(unittest.TestCase):
         c, _ = self.client([{"ok": True, "status": 429, "text": ""}] * 5)
         slept = []
         c.sleep = slept.append
-        c._slower = lambda: None  # keep the gap at 0 so only the back-off waits are slept
         self.assertIsNone(c.call("GET", "u"))
         self.assertEqual(c.consec, 5)
         backoff = [round(s) for s in slept if s >= 2.5]
@@ -260,19 +259,10 @@ class Browser(unittest.TestCase):
         for got, want in zip(backoff, (3, 6, 12, 20)):
             self.assertTrue(want * 0.8 <= got <= want * 1.2, (got, want))
 
-    def test_gap_grows_on_throttles_and_shrinks_on_success(self):
-        c, _ = self.client([{"ok": True, "status": 429, "text": ""}] * 3 + [self.ok({})] * 30)
+    def test_speed_stays_the_same_after_throttles(self):
+        c, _ = self.client([{"ok": True, "status": 429, "text": ""}] * 3 + [self.ok({})])
         c.call("GET", "u")
-        self.assertAlmostEqual(c.gap, 3.4)  # base gap 0 here: 0 -> 1 -> 2 -> 4 on throttles, then x0.85 on the success
-        for _ in range(29):
-            c.call("GET", "u")
-        self.assertLess(c.gap, 0.2)
-
-    def test_gap_never_over_max(self):
-        c, _ = self.client([{"ok": True, "status": 429, "text": ""}] * 19 + [self.ok({})])
-        for _ in range(4):
-            c.call("GET", "u")
-        self.assertLessEqual(c.gap, instamart.GAP_MAX_S)
+        self.assertEqual(c.gap, 0)
 
     def test_many_throttles_in_a_row_stop_the_pass(self):
         c, _ = self.client([{"ok": True, "status": 429, "text": ""}] * 20)
