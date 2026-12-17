@@ -145,6 +145,15 @@ class Pass(unittest.TestCase):
         self.assertEqual(report["failed_categories"], ["Masalas"])
         self.assertEqual(len(c.calls), 2)
 
+    def test_error_reply_retried_once(self):
+        err = {"stack": None, "statusCode": 1, "statusMessage": "rpc error: code = Internal desc = error fetching collection"}
+        replies = [err, cat_page([("9", "Toys")])]
+        c = FakeClient({}, {("Toys", 0): page([prod("A", 5, 100)])})
+        c.cats = type("Once", (), {"get": lambda self, name: replies.pop(0)})()
+        report = {}
+        items = instamart.fetch_all(c, "1", categories=[("Toys and Stationery", "IM Meatsy")], report=report)
+        self.assertEqual((set(items), report["failed_categories"]), ({"A"}, []))
+
     def test_wrong_city_is_flagged(self):
         c = FakeClient({"Masalas": cat_page([("1", "A")], lat=12.909, lng=77.697)}, {})
         with mock.patch.dict(os.environ, {"IM_LAT": "10.501", "IM_LNG": "70.501"}), \

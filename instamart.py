@@ -508,14 +508,17 @@ def fetch_all(client: Client, sid: str, pages: int = PAGES, categories=None, on_
             report["category_no"] = ci
         data = client.call("GET", f"{ORIGIN}/api/instamart/category-listing/v2?categoryName={up.quote(cat)}"
                                   f"&taxonomyType={up.quote(tt)}&offset=0&storeId={sid}&primaryStoreId={sid}&secondaryStoreId=")
-        if not data:
-            if cat not in retried:  # usually 3 throttles in a row on this one request: try once more at the end
+        subs = subcategories(data) if data else []
+        if not subs:
+            # No reply (usually 3 throttles in a row) or an error reply without subcategories (17 Dec 2026:
+            # "rpc error: code = Internal desc = error fetching collection"): try once more at the end.
+            if cat not in retried:
                 retried.add(cat)
-                slog.warn("im_category_retry_later", category=cat)
+                slog.warn("im_category_retry_later", category=cat, reply=str(data)[:120] if data else "none")
                 queue.append((ci, (cat, tt)))
                 client.sleep(8)
                 continue
-            slog.warn("im_category_failed", category=cat)
+            slog.warn("im_category_failed", category=cat, reply=str(data)[:120] if data else "none")
             failed.append(cat)
             continue
         if not served_logged:
@@ -526,10 +529,6 @@ def fetch_all(client: Client, sid: str, pages: int = PAGES, categories=None, on_
                 far = all(want) and (abs(float(m.group(1)) - float(want[0])) > 0.2 or abs(float(m.group(2)) - float(want[1])) > 0.2)
                 (slog.warn if far else slog.info)("im_served_location", lat=round(float(m.group(1)), 3),
                                                   lng=round(float(m.group(2)), 3), wrong_city=far)
-        subs = subcategories(data)
-        if not subs:
-            slog.warn("im_no_subcategories", category=cat, reply=str(data)[:120])
-            failed.append(cat)
         # Phones/laptops first: a phone also shown under "Top Deals" must be filed as Mobiles, or device_kind misses it.
         subs = sorted(subs, key=lambda x: x[1].strip().lower() not in DEVICE_SUBS)
         entry = entries.get(cat)
