@@ -24,6 +24,8 @@ BASE = Path(__file__).resolve().parent
 MODE = os.getenv("ZP_MODE", os.getenv("IM_MODE", "log"))
 GAP_S = float(os.getenv("ZP_GAP_S", "1"))
 ALERT_PCT = float(os.getenv("ZP_ALERT_PCT", "50"))
+MAX_PRICE = float(os.getenv("ZP_MAX_PRICE", "100"))
+FLASH_PRICE = float(os.getenv("ZP_FLASH_PRICE", "5"))
 DB_PATH = str(BASE / "data" / "zepto.db")
 
 CATEGORIES = [
@@ -298,8 +300,12 @@ def seeded(db: sqlite3.Connection) -> bool:
 def should_alert(db: sqlite3.Connection, item: dict) -> bool:
     if item.get('outOfStock'):
         return False
-    if item['discount'] < ALERT_PCT:
-        return False
+    is_flash = item['price'] <= FLASH_PRICE and item['price'] > 0
+    if not is_flash:
+        if item['discount'] < ALERT_PCT:
+            return False
+        if item['price'] > MAX_PRICE:
+            return False
     row = db.execute("SELECT alerted_price FROM items WHERE id=?", (item['id'],)).fetchone()
     if row and row[0] is not None:
         return item['price'] < row[0] * 0.95
@@ -376,7 +382,7 @@ def run_once(db: sqlite3.Connection, browser: ZeptoBrowser | None = None,
 
     seen_ids = set()
     for idx, cat in enumerate(categories, 1):
-        slog.info("zp_category", n=f"{idx}/{len(categories)}", name=cat)
+        slog.info("zp_category", n=f"{idx}/{len(categories)}", cat=cat)
         products = browser.scan_category(cat)
         cat_deals = 0
         for p in products:
@@ -407,7 +413,7 @@ def run_once(db: sqlite3.Connection, browser: ZeptoBrowser | None = None,
             else:
                 stats["skipped"] += 1
 
-        slog.info("zp_category_done", name=cat, items=len(products), deals=cat_deals)
+        slog.info("zp_category_done", cat=cat, items=len(products), deals=cat_deals)
         db.commit()
 
     if not is_seeded:
