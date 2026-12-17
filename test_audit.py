@@ -33,6 +33,12 @@ class Compare(unittest.TestCase):
         f = audit.compare(live_list() + [("Pet Supplies", "IM Meatsy")], pages, CONF)
         self.assertEqual(f["new_categories"], [f"Pet Supplies (2 subcategories) -> {rules.CATCH_ALL} at 70%"])
 
+    def test_builtin_category_keeps_its_name(self):
+        pages = all_ok()
+        pages["paancorner"] = ("ok", ["Mouth Fresheners"])
+        f = audit.compare(live_list(), pages, CONF)
+        self.assertTrue(f["new_categories"][0].startswith("Paan Corner (1 subcategories)"))
+
     def test_new_subcategory_goes_to_owner(self):
         pages = all_ok()
         status, subs = pages[rules.norm("Fashion")]

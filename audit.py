@@ -62,10 +62,11 @@ def compare(live_cats: list[tuple[str, str]] | None, pages: dict[str, tuple[str,
     """The findings, as sorted lists of plain strings (so two checks can be compared).
     live_cats: Instamart's category list (None if it could not be read); pages: {norm(cat): (status, subs)}."""
     live = {rules.norm(n): n for n, _ in live_cats} if live_cats is not None else None
+    builtin = {rules.norm(n): n for n, _ in instamart.CATEGORIES}  # Paan Corner is not in the live list
     f = {"new_categories": [], "new_subcategories": [], "gone_categories": [], "gone_subcategories": [], "unread": []}
     for key, (status, subs) in pages.items():
         e = conf.get(key)
-        name = e["name"] if e else (live or {}).get(key, key)
+        name = e["name"] if e else (live or {}).get(key) or builtin.get(key, key)
         if status == "unread":
             f["unread"].append(name)
             continue
