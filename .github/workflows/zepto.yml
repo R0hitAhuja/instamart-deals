@@ -12,6 +12,11 @@ name: Zepto scan
 
 on:
   workflow_dispatch:
+    inputs:
+      only:
+        description: "Test run: subcategory slugs to scan (space separated, e.g. chips-crisps bulbs-lights). Empty = everything."
+        type: string
+        default: ""
 
 concurrency:
   group: zepto-scan
@@ -55,7 +60,9 @@ jobs:
           fi
 
       - name: Scan Zepto
-        run: python -u zepto_scan.py
+        env:
+          ONLY: ${{ inputs.only }}
+        run: python -u zepto_scan.py $ONLY
 
       - name: Keep the log
         if: always()
@@ -67,7 +74,7 @@ jobs:
           if-no-files-found: ignore
 
       - name: Keep the database
-        if: success()
+        if: success() && inputs.only == ''
         env:
           GH_TOKEN: ${{ github.token }}
         run: |

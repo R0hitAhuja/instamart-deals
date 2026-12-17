@@ -39,6 +39,8 @@ def main() -> None:
         browser.close()
         db.close()
     print("worker=zepto " + " ".join(f"{k}={v}" for k, v in stats.items()))
+    if not stats.get("items"):
+        sys.exit(1)  # nothing scanned: show the run as failed (and keep the old database)
 
 
 if __name__ == "__main__":

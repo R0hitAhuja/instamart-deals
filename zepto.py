@@ -316,6 +316,30 @@ class ZeptoBrowser:
             h.update(self._store_headers())
         route.continue_(headers=h)
 
+    def _location_debug(self, pin: str) -> None:
+        """Why no PIN suggestion: yes/no facts and counts only (the repo's logs are public, so no address text)."""
+        try:
+            facts = self._page.evaluate(
+                """(pin) => {
+                    const t = document.body.innerText || '';
+                    const lines = t.split('\\n').map(s => s.trim()).filter(Boolean);
+                    const box = document.querySelector('input[placeholder*="address" i]');
+                    return {
+                        text_len: t.length,
+                        address_box: !!box,
+                        box_value_is_pin: !!box && box.value.trim() === pin,
+                        lines_with_india: lines.filter(s => /India$/.test(s)).length,
+                        lines_with_pin: lines.filter(s => s.includes(pin)).length,
+                        lines_pin_and_india: lines.filter(s => s.includes(pin) && /India/.test(s)).length,
+                        says_unavailable: /not available|unavailable|not serviceable|coming soon|outside india/i.test(t),
+                        says_no_results: /no result|not found|couldn.t find/i.test(t),
+                        bot_check: /awsWaf|captcha|verify you are human/i.test(document.documentElement.innerHTML.slice(0, 20000)),
+                    };
+                }""", pin)
+            slog.warn("zp_location_debug", **facts)
+        except Exception as e:
+            slog.warn("zp_location_debug", error=_clean_error(e))
+
     def _set_location(self, pin: str) -> None:
         page = self._page
         page.goto(HOME, wait_until="load", timeout=45000)
@@ -328,7 +352,11 @@ class ZeptoBrowser:
             box.click()
             box.type(pin, delay=random.randint(90, 160))
             sug = page.get_by_text(re.compile(rf"\b{re.escape(pin)}, India$")).first
-            sug.wait_for(timeout=20000)
+            try:
+                sug.wait_for(timeout=20000)
+            except Exception:
+                self._location_debug(pin)
+                raise
             sug.click()
             page.wait_for_timeout(random.randint(4000, 6000))
             jar = {c["name"]: c["value"] for c in self._ctx.cookies()}
