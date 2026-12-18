@@ -351,7 +351,57 @@ def db_open(path: str = DB_PATH) -> sqlite3.Connection:
         if col not in have:  # price history, added 18 Dec 2026 to databases made before it
             db.execute(f"ALTER TABLE items ADD COLUMN {col} {kind}")
     db.execute("CREATE TABLE IF NOT EXISTS meta (k TEXT PRIMARY KEY, v TEXT)")
+    # as Instamart's (instamart.py): one row per stretch at the same in-stock price, not one per scan, so ~5,000
+    # in-stock products x 48 scans a day stays small
+    db.execute("CREATE TABLE IF NOT EXISTS runs (id TEXT, price REAL, first_ts REAL, last_ts REAL, checks INTEGER)")
+    db.execute("CREATE INDEX IF NOT EXISTS runs_id ON runs (id, last_ts)")
     return db
+
+
+HISTORY_DAYS = 30
+
+
+def _ago(seconds: float) -> str:
+    if seconds < 3600:
+        return f"{max(1, int(seconds // 60))}m ago"
+    if seconds < 86400:
+        return f"{int(seconds // 3600)}h ago"
+    return f"{int(seconds // 86400)}d ago"
+
+
+def record_price(db: sqlite3.Connection, pid: str, price: float, now: float) -> None:
+    """Extend the current same-price stretch, or start a new one when the price changed."""
+    row = db.execute("SELECT rowid, price FROM runs WHERE id=? ORDER BY last_ts DESC LIMIT 1", (pid,)).fetchone()
+    if row and abs(row[1] - price) < 0.005:
+        db.execute("UPDATE runs SET last_ts=?, checks=checks+1 WHERE rowid=?", (now, row[0]))
+    else:
+        db.execute("INSERT INTO runs VALUES (?,?,?,?,1)", (pid, price, now, now))
+
+
+def prune_history(db: sqlite3.Connection, now: float) -> None:
+    db.execute("DELETE FROM runs WHERE last_ts < ?", (now - HISTORY_DAYS * 86400,))
+
+
+def history_line(db: sqlite3.Connection, pid: str, now: float, current: float, runs: int = 4) -> str:
+    """Instamart's wording (instamart.history_line), from in-stock prices seen before now:
+    'Previous: 349 (until 1h ago), 299 (until 10d ago) | 30d low 299 / high 390 (420 checks)', or
+    'Same price since 3d ago · before: ...' when today's price is the one it has been at. Empty for a new product."""
+    rows = db.execute("SELECT price, first_ts, last_ts, checks FROM runs WHERE id=? AND last_ts>=? AND last_ts<? "
+                      "ORDER BY last_ts", (pid, now - HISTORY_DAYS * 86400, now)).fetchall()
+    if not rows:
+        return ""
+    steps = [[p, a, b] for p, a, b, _ in rows]
+    prices = [p for p, *_ in rows]
+    tail = f"{HISTORY_DAYS}d low {_rs(min(prices))} / high {_rs(max(prices))} ({sum(r[3] for r in rows)} checks)"
+    if abs(steps[-1][0] - current) < 0.005:
+        since = steps.pop()[1]
+        head = f"Same price since {_ago(now - since)}" + ("" if steps else " (all checks)")
+        if not steps:
+            return f"{head} | {tail}"
+        prev = ", ".join(f"{_rs(p)} (until {_ago(now - b)})" for p, _, b in reversed(steps[-(runs - 1):]))
+        return f"{head} · before: {prev} | {tail}"
+    prev = ", ".join(f"{_rs(p)} (until {_ago(now - b)})" for p, _, b in reversed(steps[-runs:]))
+    return f"Previous: {prev} | {tail}"
 
 
 def load_history(db: sqlite3.Connection, item: dict) -> None:
@@ -364,6 +414,7 @@ def update_history(db: sqlite3.Connection, item: dict, now: float) -> None:
     """After a scan: an in-stock price joins the history (lowest price, scan count); out of stock changes nothing."""
     if item.get("outOfStock"):
         return
+    record_price(db, item["id"], item["price"], now)
     db.execute("""UPDATE items SET scans=COALESCE(scans, 0)+1,
                   low_ts=CASE WHEN low_price IS NULL OR ? < low_price THEN ? ELSE low_ts END,
                   low_price=CASE WHEN low_price IS NULL OR ? < low_price THEN ? ELSE low_price END
@@ -449,7 +500,7 @@ def _rs(x: float) -> str:
     return f"{x:,.0f}" if x == int(x) else f"{x:,.2f}"
 
 
-def message(item: dict) -> str:
+def message(item: dict, history: str = "") -> str:
     brand = item.get("brand") or item["name"].split()[0]
     lines = [
         f"{brand}|PRICE- {_rs(item['price'])}|MRP- {_rs(item['mrp'])}",
@@ -457,8 +508,10 @@ def message(item: dict) -> str:
         f"{item['discount']}% Off: {item['name']}" + (f" ({item['qty']})" if item.get("qty") else ""),
         "",
     ]
-    if low_drop_pct(item):
+    if item.get("why") == "low" and low_drop_pct(item):
         lines += [f"{low_drop_pct(item)}% below its lowest price seen before (₹{_rs(item['low'])})", ""]
+    if history:  # as on Instamart's cards (user, 18 Dec 2026)
+        lines += [history, ""]
     lines += [
         f"Amazon Now ({item.get('sub') or item.get('cat') or '?'})",
         "",
@@ -617,7 +670,8 @@ def run_once(db: sqlite3.Connection, store: AmazonNow | None = None, send=send_t
             update_history(db, item, now)
             mark_alerted(db, item, now)
             continue
-        why = should_alert(db, item)
+        why = item["why"] = should_alert(db, item)
+        history = history_line(db, item["id"], now, item["price"]) if why else ""  # before this scan's price joins it
         record(db, item, now)
         update_history(db, item, now)
         if why:
@@ -626,11 +680,12 @@ def run_once(db: sqlite3.Connection, store: AmazonNow | None = None, send=send_t
             slog.info("az_deal", why=why, pct=item["discount"], need=needed_pct(item), price=item["price"],
                       mrp=item["mrp"], low=item["low"], below_low_pct=low_drop_pct(item) or None, cat=item["cat"],
                       sub=item["sub"], brand=item["brand"], title=item["name"][:80], url=item["url"])
-            if send(message(item)):
+            if send(message(item, history)):
                 mark_alerted(db, item, now)
                 stats["sent"] += 1
             else:
                 stats["errors"] += 1
+    prune_history(db, now)
     db.commit()
 
     stats["requests"], stats["throttled"] = store.requests, store.throttled
