@@ -181,9 +181,7 @@ def brand_pct(item: dict) -> float:
     return need
 
 
-def category_pct(places) -> float:
-    """The lowest bar among the categories the product sits in. places: (top-level title, category title) pairs.
-    A collection gives no bar unless its subcategory has one; nothing to go on gives the default."""
+def _category_bars(places) -> list[float]:
     bars = []
     for root, title in places or ():
         r, s = _norm(root), _norm(title)
@@ -191,6 +189,13 @@ def category_pct(places) -> float:
             bars.append(SUB_PCT[f"{r} > {s}"])
         elif r and r not in COLLECTIONS:
             bars.append(CAT_PCT.get(r, DEFAULT_PCT))
+    return bars
+
+
+def category_pct(places) -> float:
+    """The lowest bar among the categories the product sits in. places: (top-level title, category title) pairs.
+    A collection gives no bar unless its subcategory has one; nothing to go on gives the default."""
+    bars = _category_bars(places)
     return min(bars) if bars else DEFAULT_PCT
 
 
@@ -545,11 +550,12 @@ def send_telegram(text: str) -> bool:
 LAST_PROGRESS = [time.time()]
 
 
-def crawl(store: AmazonNow, seeds: list[str], expand: bool = True, workers: int = WORKERS):
+def crawl(store: AmazonNow, seeds: list[str], expand: bool = True, workers: int = WORKERS, on_category=None):
     """Read every category reachable from `seeds` (their trees too, when `expand`). Returns
     (products by asin, label by asin, places by asin, stats). A product's label is a subcategory of a real
     category when it has one (else of a collection, else the first category it was seen in); its places are every
-    category it was listed in, for its discount bar."""
+    category it was listed in, for its discount bar. `on_category(asins, prods, label, places)` runs (in this
+    thread) after each category, with what is known so far."""
     info: dict[str, tuple[str, str, bool]] = {}  # node -> (top-level title, title, is a leaf)
     prods: dict[str, dict] = {}
     label: dict[str, tuple[str, str, int]] = {}  # asin -> (cat, sub, rank: see below)
@@ -606,12 +612,13 @@ def crawl(store: AmazonNow, seeds: list[str], expand: bool = True, workers: int 
                     places.setdefault(a, set()).add((root, title))
                     if a not in label or rank > label[a][2]:
                         label[a] = (root or "Other", title if title != root else "", rank)
-                # one line per category, as Instamart and Zepto log each subcategory; deals are only judged once
-                # the whole store is read (a product's bar depends on every category it is in), so they come later
+                # one line per category, as Instamart and Zepto log each subcategory
                 slog.info("az_category", n=st["categories"], cat=root or "?", sub=title if title != root else "",
                           node=node, items=len(items),
                           in_stock=sum((p.get("availability") or {}).get("type") == "IN_STOCK" for p in items),
                           new=len(prods) - before, total=len(prods))
+                if on_category and items:
+                    on_category({p["asin"] for p in items}, prods, label, places)
                 if expand and not blocked:
                     for nid in info:
                         if nid not in queued:
@@ -653,7 +660,47 @@ def run_once(db: sqlite3.Connection, store: AmazonNow | None = None, send=send_t
     slog.info("az_session", store_found=True, seeds=len(seeds), rps=1 / store.gap if store.gap else "max",
               workers=WORKERS)
 
-    raw, label, places, cst = crawl(store, seeds, expand=not only)
+    sent_now: set[str] = set()  # alerted during the crawl
+
+    def alert(item: dict, now: float) -> None:
+        """Send `item` if it is a deal: its history line is from before this scan's price joins it."""
+        why = item["why"] = should_alert(db, item)
+        if not why:
+            return
+        history = history_line(db, item["id"], now, item["price"])
+        record(db, item, now)  # the row must exist for mark_alerted
+        stats["deals"] += 1
+        stats["price_lows"] += why == "low"
+        slog.info("az_deal", why=why, pct=item["discount"], need=needed_pct(item), price=item["price"],
+                  mrp=item["mrp"], low=item["low"], below_low_pct=low_drop_pct(item) or None, cat=item["cat"],
+                  sub=item["sub"], brand=item["brand"], title=item["name"][:80], url=item["url"])
+        if send(message(item, history)):
+            mark_alerted(db, item, now)
+            sent_now.add(item["id"])
+            stats["sent"] += 1
+        else:
+            stats["errors"] += 1
+        db.commit()
+
+    def on_category(asins, prods, label, places) -> None:
+        """User, 18 Dec 2026: "Why does Amazon now scanner doesn't send alert as soon as it's found!". A product's bar
+        is the lowest of the categories it is in, so it can only fall as more of them are read: one that passes with
+        the categories read so far passes at the end too, and is sent now. One that doesn't is checked again each
+        time it turns up in another category. Until one of its categories gives a bar (one seen only in a
+        collection so far would get the default), it waits for the end-of-scan check."""
+        now = time.time()
+        for asin in asins:
+            if asin in sent_now or not _category_bars(places.get(asin)):
+                continue
+            item = parse_product(prods[asin])
+            if not item or item["outOfStock"]:
+                continue
+            item["cat"], item["sub"] = label[asin][0], label[asin][1]
+            item["places"] = places.get(asin, set())
+            load_history(db, item)
+            alert(item, now)
+
+    raw, label, places, cst = crawl(store, seeds, expand=not only, on_category=None if silent else on_category)
     stats.update({k: v for k, v in cst.items() if k != "blocked"})
     now = time.time()
     for asin, p in raw.items():
@@ -670,21 +717,10 @@ def run_once(db: sqlite3.Connection, store: AmazonNow | None = None, send=send_t
             update_history(db, item, now)
             mark_alerted(db, item, now)
             continue
-        why = item["why"] = should_alert(db, item)
-        history = history_line(db, item["id"], now, item["price"]) if why else ""  # before this scan's price joins it
+        if asin not in sent_now:  # a last check with every category known (also retries a send that failed)
+            alert(item, now)
         record(db, item, now)
         update_history(db, item, now)
-        if why:
-            stats["deals"] += 1
-            stats["price_lows"] += why == "low"
-            slog.info("az_deal", why=why, pct=item["discount"], need=needed_pct(item), price=item["price"],
-                      mrp=item["mrp"], low=item["low"], below_low_pct=low_drop_pct(item) or None, cat=item["cat"],
-                      sub=item["sub"], brand=item["brand"], title=item["name"][:80], url=item["url"])
-            if send(message(item, history)):
-                mark_alerted(db, item, now)
-                stats["sent"] += 1
-            else:
-                stats["errors"] += 1
     prune_history(db, now)
     db.commit()
 
