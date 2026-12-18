@@ -713,7 +713,7 @@ def run_once(db: sqlite3.Connection, browser: ZeptoBrowser | None = None, send=s
         last = db.execute("SELECT v FROM meta WHERE k='login_warned'").fetchone()
         if not last or time.time() - float(last[0]) > 86400:
             send("Zepto login expired: the scan is limited to 32 products per subcategory.\n"
-                 "Run zepto_login.py --github R0hitAhuja/instamart-deals on your PC to sign in again.")
+                 "Run zepto/zepto_login.py --github R0hitAhuja/rohit-deals on your PC to sign in again.")
             db.execute("INSERT OR REPLACE INTO meta VALUES ('login_warned', ?)", (str(time.time()),))
             db.commit()
     is_seeded = seeded(db)
