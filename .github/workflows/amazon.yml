@@ -1,0 +1,84 @@
+# Amazon Now catalogue scan: reads every Amazon Now category (the whole tree, found fresh each run) through the
+# Amazon Now web app's JSON API, records every product and alerts on in-stock deals. Plain HTTP, no browser.
+#
+# Repo settings needed (Settings -> Secrets and variables -> Actions):
+#   Secrets:   AZ_COOKIE: a signed-in Amazon session; set it with `python amazon_login.py --github OWNER/REPO` on
+#              your PC (amazon/amazon_login.py; the saved address picks the store). IN_TELEGRAM_BOT_TOKEN, IN_TELEGRAM_CHAT_ID (shared).
+#   Variables: AZ_MODE = send to send alerts. Unset = dry run: every alert it would send is listed in the log
+#              (az_deal lines) and nothing goes to Telegram. AZ_ALERT_PCT (default 70), AZ_INFLATED_PCT (default 85),
+#              AZ_RPS (requests a second, default 2).
+name: Amazon Now scan
+
+on:
+  schedule:
+    - cron: "15 */2 * * *"   # every 2 hours
+  workflow_dispatch:
+    inputs:
+      only:
+        description: 'Test run: category ids (e.g. 204924570031 205015906031). Empty = everything.'
+        type: string
+        default: ""
+
+concurrency:
+  group: amazon-scan
+  cancel-in-progress: false
+
+jobs:
+  scan:
+    runs-on: ubuntu-latest
+    timeout-minutes: 45
+    permissions:
+      contents: write      # keeps the database as a release file
+    env:
+      TZ: Asia/Kolkata
+      WORKER: amazon
+      AZ_MODE: ${{ vars.AZ_MODE || 'log' }}
+      AZ_ALERT_PCT: ${{ vars.AZ_ALERT_PCT || '70' }}
+      AZ_INFLATED_PCT: ${{ vars.AZ_INFLATED_PCT || '85' }}
+      AZ_RPS: ${{ vars.AZ_RPS || '2' }}
+      AZ_COOKIE: ${{ secrets.AZ_COOKIE }}
+      IN_TELEGRAM_BOT_TOKEN: ${{ secrets.IN_TELEGRAM_BOT_TOKEN }}
+      IN_TELEGRAM_CHAT_ID: ${{ secrets.IN_TELEGRAM_CHAT_ID }}
+    steps:
+      - uses: actions/checkout@v4
+      - uses: actions/setup-python@v5
+        with:
+          python-version: "3.12"
+          cache: pip
+      - run: pip install -r requirements.txt
+
+      - name: Download the Amazon database
+        env:
+          GH_TOKEN: ${{ github.token }}
+        run: |
+          mkdir -p data
+          if gh release download db-backup -p amazon.db -D data --clobber -R "${{ github.repository }}"; then
+            ls -l data/amazon.db
+          elif gh release view db-backup -R "${{ github.repository }}" --json assets --jq '.assets[].name' | grep -qx amazon.db; then
+            echo "::error::amazon.db exists but could not be downloaded: not scanning"; exit 1
+          else
+            echo "No Amazon database yet: starting empty"
+          fi
+
+      - name: Scan Amazon Now
+        env:
+          ONLY: ${{ inputs.only }}
+        run: python -u amazon/amazon_scan.py
+
+      - name: Keep the log
+        if: always()
+        uses: actions/upload-artifact@v4
+        with:
+          name: amazon-log-${{ github.run_id }}-${{ github.run_attempt }}
+          path: logs/
+          retention-days: 7
+          if-no-files-found: ignore
+
+      - name: Keep the database
+        if: success() && (inputs.only == '' || inputs.only == null)
+        env:
+          GH_TOKEN: ${{ github.token }}
+        run: |
+          gh release view db-backup >/dev/null 2>&1 || gh release create db-backup --title "Database backup" \
+            --notes "Shared databases, replaced after every scan."
+          gh release upload db-backup data/amazon.db --clobber

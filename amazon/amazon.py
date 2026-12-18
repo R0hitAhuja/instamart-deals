@@ -1,0 +1,483 @@
+"""Amazon Now (amazon.in/tez) catalogue scanner, on the Amazon Now web app's own JSON API.
+
+One pass, with a signed-in session (AZ_COOKIE, saved by amazon_login.py):
+1. the Amazon Now home page gives the dark store that serves the session's address (its brandId);
+2. the home widgets (/tez/browse/storefront) and SEED_NODES give starting category ids;
+3. every category is read page by page through /tez/browse/category until its first empty page. The first page also
+   returns that category's tree, so subcategories found there are read too: the whole tree, every run, with no
+   hard-coded category list to go stale;
+4. every product is recorded once (price, MRP, pack size, stock); an in-stock one at or above its discount bar alerts.
+
+18 Dec 2026 coverage test (509 category ids, 9,655 products): the category pages held every product Amazon search
+found in 132 keyword checks but 436 that sit in no category (pooja items, hampers...). User: "I don't think store
+wide is worth just api is good." So no search sweep. Pages: a category ends at its first empty page (30 sampled:
+never a product after one); offsets 8-20 of the 6 largest were always empty.
+
+Requests are spread evenly (AZ_RPS a second, AZ_WORKERS in flight); a throttle pauses every worker. The user asked
+for a gentle rate ("not to call so many requests in a minute"), so AZ_RPS defaults to 2 (~10 min for ~1,200 requests).
+Never logs the cookie, the store or the address: the repo's logs are public.
+"""
+import json
+import os
+import re
+import sqlite3
+import sys
+import threading
+import time
+from concurrent.futures import FIRST_COMPLETED, ThreadPoolExecutor, wait
+from pathlib import Path
+
+import httpx
+
+BASE = Path(__file__).resolve().parent.parent  # repo root: data/, logs/
+sys.path.insert(0, str(BASE / "shared"))
+import logger as slog  # noqa: E402
+MODE = os.getenv("AZ_MODE", os.getenv("IM_MODE", "log"))
+ALERT_PCT = float(os.getenv("AZ_ALERT_PCT", "70"))
+INFLATED_PCT = float(os.getenv("AZ_INFLATED_PCT", "85"))  # bar for brands whose MRPs are inflated
+MAX_PRICE = float(os.getenv("AZ_MAX_PRICE", "0"))  # 0 = no price cap
+TRINKET_MAX_PRICE = float(os.getenv("AZ_TRINKET_MAX_PRICE", "15"))
+RPS = float(os.getenv("AZ_RPS", "2"))  # requests a second, spread evenly
+WORKERS = int(os.getenv("AZ_WORKERS", "4"))  # requests in flight at once
+PAGE_CAP = int(os.getenv("AZ_PAGE_CAP", "30"))  # never read more pages than this from one category
+BACKOFF_S = (5, 20, 60, 120)  # a throttle pauses every worker this long (longer each time in a row)
+MAX_THROTTLE_STREAK = 8  # this many throttles in a row ends the pass
+DB_PATH = str(BASE / "data" / "amazon.db")
+COOKIE_FILE = Path(os.getenv("AZ_COOKIE_FILE") or Path.home() / ".amazon" / "cookie.txt")  # amazon_login.py writes it
+COOKIE = os.getenv("AZ_COOKIE", "").strip() or (
+    COOKIE_FILE.read_text(encoding="utf-8").strip() if COOKIE_FILE.is_file() else "")
+ORIGIN = "https://www.amazon.in"
+UA = ("Mozilla/5.0 (Linux; Android 14; Pixel 8) AppleWebKit/537.36 (KHTML, like Gecko) "
+      "Chrome/128.0.0.0 Mobile Safari/537.36")
+NODE_RE = re.compile(r'nodeId[\\"=:]+(\d{9,})')
+QCBRAND_RE = re.compile(r"qcbrand=([A-Za-z0-9]+)")
+
+# Starting points besides the home widgets (18 Dec 2026): the 58 top-level categories, then 27 collection ids that
+# have products but no category tree. Subcategories are found from these each run.
+SEED_NODES = [
+    "204869793031", "204869810031", "204869992031", "204869998031", "204870002031", "204870300031", "204905816031",
+    "204905828031", "204905831031", "204924535031", "204924538031", "204924543031", "204924546031", "204924552031",
+    "204924553031", "204924564031", "204924570031", "204952374031", "204952381031", "204952388031", "204961616031",
+    "204961618031", "204961623031", "204992619031", "204992645031", "204992649031", "204992653031", "204992654031",
+    "205015896031", "205015906031", "205015909031", "205022626031", "206258481031", "206260702031", "206260723031",
+    "206260724031", "206261231031", "206261258031", "206261264031", "206264743031", "211421666031", "214018739031",
+    "214667590031", "214982275031", "215540425031", "216389704031", "216402577031", "216402596031", "216877738031",
+    "218503745031", "218876203031", "218876211031", "219564068031", "219564338031", "221533187031", "222840390031",
+    "224481474031", "224481503031",
+    "204870006031", "204952375031", "204952380031", "204952385031", "205015892031", "213327804031", "213327805031",
+    "213327808031", "213327809031", "213327810031", "213327811031", "213327815031", "213327816031", "213451447031",
+    "213451449031", "213451451031", "213451453031", "216450641031", "216450649031", "216450655031", "216877736031",
+    "218833871031", "218833884031", "219564344031", "221221240031", "27060456031", "27060457031",
+]
+
+INFLATED_BRANDS = {b.lower() for b in [
+    "Portronics", "Hira", "Boldfit", "Ambrane", "Kuber Industries", "boAt", "Noise", "Boult Audio", "Boult",
+    "GoBoult", "Fire-Boltt", "Zebronics", "Mivi", "pTron", "Lavie", "Lavie Sport", "Desidiya", "Sehaz",
+    "Bella Vita", "Fur Jaden", "Safari", "ZOUK", "Generic", "Lifelong", "Shining Diva Fashion", "YouBella",
+    "ZENEME", "Yellow Chimes", "Sukkhi", "Zaveri Pearls", "Dennis Lingo", "Red Tape", "Bacca Bucci", "Wipro",
+    "Fybros", "Ant Esports", "Hammer", "Wings Lifestyle", "Gizmore", "Pebble", "TAGG", "Oraimo", "KareIn",
+    "Party Propz", "Dervin", "Tygot", "Superbottoms", "See Designs",
+]}
+TRINKET_RE = re.compile(
+    r"\b(pooja|puja|agarbatti|incense|camphor|diya|havan|dhoop|rakhi|bracelet|bangle|earrings?|brooch|"
+    r"necklace|pendant|anklet|mehendi|mehndi|tattoo|dandiya)\b", re.I)
+
+
+class Blocked(Exception):
+    """Amazon answered with its bot check or sign-in (the session expired), or kept throttling."""
+
+
+def _clean_brand(s: str) -> str:
+    return re.sub(r"[®™©�]+", "", s or "").strip(" ,;:-.")
+
+
+def brand_of(title: str) -> str:
+    """The brand: a known multi-word inflated brand the title starts with, else the title's first word."""
+    t = _clean_brand(title).lower()
+    for b in sorted(INFLATED_BRANDS, key=len, reverse=True):
+        if t.startswith(b + " ") or t == b:
+            return _clean_brand(title)[:len(b)]
+    words = _clean_brand(title).split()
+    return _clean_brand(words[0]) if words else ""
+
+
+def is_inflated(brand: str) -> bool:
+    return _clean_brand(brand).lower() in INFLATED_BRANDS
+
+
+def _amount(x) -> float | None:
+    try:
+        return float((x or {}).get("amount"))
+    except (TypeError, ValueError):
+        return None
+
+
+def parse_product(p: dict) -> dict | None:
+    asin, title, price = p.get("asin"), (p.get("title") or "").strip(), _amount(p.get("buyingPrice"))
+    if not asin or not title or not price:
+        return None
+    mrp = _amount(p.get("listPrice"))
+    if not mrp or mrp < price:
+        mrp = price
+    return {
+        "id": asin, "name": title, "brand": brand_of(title), "qty": (p.get("packSize") or "").strip(),
+        "price": price, "mrp": mrp, "discount": round((mrp - price) / mrp * 100) if mrp > price else 0,
+        "outOfStock": (p.get("availability") or {}).get("type") != "IN_STOCK",
+        "url": f"{ORIGIN}/dp/{asin}",
+    }
+
+
+def _products(data: dict) -> list[dict]:
+    return [p for w in data.get("widgets") or [] for p in ((w.get("data") or {}).get("products") or [])]
+
+
+class AmazonNow:
+    """The Amazon Now API for one session: evenly spaced requests from several threads, shared throttle pauses."""
+
+    def __init__(self, cookie: str = COOKIE, rps: float = RPS):
+        self.cookie, self.gap = cookie, 1.0 / rps if rps > 0 else 0.0
+        self.brand_id = None
+        self.requests = self.throttled = 0
+        self._lock = threading.Lock()
+        self._next_at = 0.0  # when the next request may leave
+        self._streak = 0
+        self._local = threading.local()
+        self._clients: list[httpx.Client] = []
+
+    def _client(self) -> httpx.Client:
+        if not hasattr(self._local, "c"):
+            self._local.c = httpx.Client(headers={"user-agent": UA, "accept-language": "en-IN,en;q=0.9",
+                                                  "cookie": self.cookie}, timeout=25, follow_redirects=False)
+            with self._lock:
+                self._clients.append(self._local.c)
+        return self._local.c
+
+    def close(self) -> None:
+        for c in self._clients:
+            c.close()
+
+    def _slot(self) -> None:
+        with self._lock:
+            at = max(self._next_at, time.time())
+            self._next_at = at + self.gap
+        time.sleep(max(0.0, at - time.time()))
+
+    def _throttle(self, why: str) -> None:
+        with self._lock:
+            self.throttled += 1
+            if self._streak >= MAX_THROTTLE_STREAK:
+                raise Blocked(f"throttled {self._streak} times in a row ({why})")
+            pause = BACKOFF_S[min(self._streak, len(BACKOFF_S) - 1)]
+            self._streak += 1
+            self._next_at = max(self._next_at, time.time() + pause)
+        slog.warn("az_throttled", why=why, pause_s=pause)
+
+    def get_json(self, path: str, params: dict) -> dict:
+        """One API call; a 429/5xx/network error pauses everyone and retries; a bot check or sign-in page means the
+        session is gone (Blocked) once it repeats."""
+        odd = 0
+        while True:
+            self._slot()
+            try:
+                r = self._client().get(ORIGIN + path, params=params)
+            except httpx.HTTPError as e:
+                self._throttle(type(e).__name__)
+                continue
+            with self._lock:
+                self.requests += 1
+            if r.status_code == 429 or r.status_code >= 500:
+                self._throttle(f"http {r.status_code}")
+                continue
+            data = None
+            if r.status_code == 200:
+                try:
+                    data = r.json()
+                except ValueError:
+                    pass
+            if data is None:  # a redirect or an HTML page: the bot check, or the sign-in ran out
+                odd += 1
+                if odd >= 3:
+                    raise Blocked(f"http {r.status_code} {r.headers.get('location', '')[:60]}".strip())
+                self._throttle(f"not json (http {r.status_code})")
+                continue
+            with self._lock:
+                self._streak = 0
+            return data.get("data") or {}
+
+    def find_store(self) -> str:
+        """The brandId of the dark store serving this session's address, from the Amazon Now home page."""
+        self._slot()
+        r = self._client().get(ORIGIN + "/tez/browse/home", follow_redirects=True)
+        self.requests += 1
+        ids = QCBRAND_RE.findall(r.text)
+        if not ids:
+            raise Blocked("no store on the home page (signed out, or Amazon Now does not deliver here)")
+        self.brand_id = max(set(ids), key=ids.count)
+        self.home_nodes = set(NODE_RE.findall(r.text))
+        return self.brand_id
+
+    def storefront_nodes(self) -> set[str]:
+        """Category ids linked from the home widgets."""
+        found, off = set(), 0
+        for _ in range(40):
+            d = self.get_json("/tez/browse/storefront", {"brandId": self.brand_id, "offset": off})
+            found |= set(NODE_RE.findall(json.dumps(d)))
+            m = d.get("metadata") or {}
+            if not m.get("hasMoreWidgets") or m.get("nextOffset") is None or m["nextOffset"] <= off:
+                break
+            off = m["nextOffset"]
+        return found
+
+    def read_category(self, node: str) -> tuple[list[dict], list[dict], bool]:
+        """Every product of one category, page by page to its first empty page; also its category tree (asked on
+        the first page). Returns (products, tree, capped)."""
+        prods, tree, seen = [], [], set()
+        for off in range(PAGE_CAP):
+            params = {"nodeId": node, "brandId": self.brand_id, "offset": off}
+            if off == 0:
+                params.update(subCatTree="true", percolateCatTree="true")
+            d = self.get_json("/tez/browse/category", params)
+            if off == 0:
+                tree = d.get("categoryTree") or []
+            page = [p for p in _products(d) if p.get("asin") and p["asin"] not in seen]
+            for p in page:
+                seen.add(p["asin"])
+            prods += page
+            m = d.get("metadata") or {}
+            if not page or not m.get("hasMoreWidgets"):
+                return prods, tree, False
+        return prods, tree, True
+
+
+def db_open(path: str = DB_PATH) -> sqlite3.Connection:
+    Path(path).parent.mkdir(parents=True, exist_ok=True)
+    db = sqlite3.connect(path)
+    db.execute("""CREATE TABLE IF NOT EXISTS items (
+        id TEXT PRIMARY KEY, name TEXT, brand TEXT, qty TEXT, cat TEXT, sub TEXT,
+        price REAL, mrp REAL, pct REAL, in_stock INTEGER,
+        url TEXT, first_seen REAL, last_seen REAL,
+        alerted_price REAL, alert_ts REAL)""")
+    db.execute("CREATE TABLE IF NOT EXISTS meta (k TEXT PRIMARY KEY, v TEXT)")
+    return db
+
+
+def seeded(db: sqlite3.Connection) -> bool:
+    return db.execute("SELECT 1 FROM meta WHERE k='seeded'").fetchone() is not None
+
+
+def needed_pct(item: dict) -> float:
+    return max(ALERT_PCT, INFLATED_PCT) if is_inflated(item.get("brand", "")) else ALERT_PCT
+
+
+def is_deal(item: dict) -> bool:
+    if item.get("outOfStock"):
+        return False
+    if TRINKET_RE.search(item["name"]) and item["price"] > TRINKET_MAX_PRICE:
+        return False
+    if MAX_PRICE > 0 and item["price"] > MAX_PRICE:
+        return False
+    return item["discount"] >= needed_pct(item)
+
+
+def should_alert(db: sqlite3.Connection, item: dict) -> bool:
+    if not is_deal(item):
+        return False
+    row = db.execute("SELECT alerted_price FROM items WHERE id=?", (item["id"],)).fetchone()
+    if row and row[0] is not None:
+        return item["price"] < row[0] * 0.95
+    return True
+
+
+def record(db: sqlite3.Connection, item: dict, now: float) -> None:
+    db.execute("""INSERT INTO items (id, name, brand, qty, cat, sub, price, mrp, pct, in_stock, url, first_seen, last_seen)
+                  VALUES (?,?,?,?,?,?,?,?,?,?,?,?,?)
+                  ON CONFLICT(id) DO UPDATE SET name=excluded.name, brand=excluded.brand, qty=excluded.qty,
+                  cat=excluded.cat, sub=excluded.sub, price=excluded.price, mrp=excluded.mrp, pct=excluded.pct,
+                  in_stock=excluded.in_stock, url=excluded.url, last_seen=excluded.last_seen""",
+               (item["id"], item["name"], item.get("brand", ""), item.get("qty", ""), item.get("cat", ""),
+                item.get("sub", ""), item["price"], item["mrp"], item["discount"],
+                int(not item.get("outOfStock", False)), item.get("url", ""), now, now))
+
+
+def mark_alerted(db: sqlite3.Connection, item: dict, now: float) -> None:
+    db.execute("UPDATE items SET alerted_price=?, alert_ts=? WHERE id=?", (item["price"], now, item["id"]))
+
+
+def _rs(x: float) -> str:
+    return f"{x:,.0f}" if x == int(x) else f"{x:,.2f}"
+
+
+def message(item: dict) -> str:
+    brand = item.get("brand") or item["name"].split()[0]
+    lines = [
+        f"{brand}|PRICE- {_rs(item['price'])}|MRP- {_rs(item['mrp'])}",
+        "",
+        f"{item['discount']}% Off: {item['name']}" + (f" ({item['qty']})" if item.get("qty") else ""),
+        "",
+        f"Amazon Now ({item.get('sub') or item.get('cat') or '?'})",
+        "",
+        item["url"],
+    ]
+    return "\n".join(lines)
+
+
+def send_telegram(text: str) -> bool:
+    import telegram_keys
+    tok, chat, _ = telegram_keys.telegram_target(telegram_keys.env_file())
+    if MODE != "send" or not (tok and chat):
+        slog.info("az_telegram_off", mode=MODE, configured=bool(tok and chat), text=text[:300])
+        return MODE != "send"
+    for attempt in range(2):
+        try:
+            r = httpx.post(f"https://api.telegram.org/bot{tok}/sendMessage",
+                           json={"chat_id": chat, "text": text, "disable_web_page_preview": False}, timeout=15)
+            if r.status_code == 200:
+                return True
+            slog.warn("az_telegram_error", status=r.status_code, reply=r.text[:200])
+            if r.status_code != 429 and r.status_code < 500:
+                return False
+        except Exception as e:
+            slog.warn("az_telegram_error", error=type(e).__name__)
+        if attempt == 0:
+            time.sleep(5)
+    return False
+
+
+LAST_PROGRESS = [time.time()]
+
+
+def crawl(store: AmazonNow, seeds: list[str], expand: bool = True, workers: int = WORKERS):
+    """Read every category reachable from `seeds` (their trees too, when `expand`). Returns
+    (products by asin, label by asin, stats). A product keeps the label of a subcategory (a tree leaf) when it has
+    one, else of the first category it was seen in."""
+    info: dict[str, tuple[str, str, bool]] = {}  # node -> (top-level title, title, is a leaf)
+    prods: dict[str, dict] = {}
+    label: dict[str, tuple[str, str, int]] = {}  # asin -> (cat, sub, rank: 2 leaf, 1 tree node, 0 other)
+    st = {"categories": 0, "categories_empty": 0, "categories_capped": 0, "categories_failed": 0}
+    queued = set(seeds)
+
+    def learn(n: dict, root: str) -> None:
+        nid = str(n.get("nodeId") or "")
+        if not nid:
+            return
+        kids = n.get("children") or []
+        info.setdefault(nid, (root, (n.get("title") or n.get("name") or "").strip(), not kids))
+        for k in kids:
+            learn(k, root)
+
+    with ThreadPoolExecutor(workers) as ex:
+        pending = {ex.submit(store.read_category, s): s for s in seeds}
+        blocked = None
+        while pending:
+            done, _ = wait(pending, return_when=FIRST_COMPLETED)
+            for f in done:
+                node = pending.pop(f)
+                LAST_PROGRESS[0] = time.time()
+                if f.cancelled():
+                    continue
+                try:
+                    items, tree, capped = f.result()
+                except Blocked as e:
+                    blocked = blocked or e
+                    st["categories_failed"] += 1
+                    continue
+                except Exception as e:  # an unexpected answer shape: skip this category, keep the pass
+                    st["categories_failed"] += 1
+                    slog.warn("az_category_failed", node=node, error=f"{type(e).__name__}: {str(e)[:120]}")
+                    continue
+                st["categories"] += 1
+                st["categories_empty"] += not items
+                if st["categories"] % 50 == 0:
+                    slog.info("az_progress", categories=st["categories"], queued=len(pending), products=len(prods),
+                              requests=store.requests, throttled=store.throttled)
+                if capped:
+                    st["categories_capped"] += 1
+                    slog.warn("az_category_capped", node=node, items=len(items), why=f"still products at page {PAGE_CAP}")
+                for t in tree:
+                    learn(t, (t.get("title") or "").strip())
+                root, title, leaf = info.get(node, ("", "", False))
+                rank = 2 if leaf else 1 if node in info else 0
+                for p in items:
+                    a = p["asin"]
+                    prods.setdefault(a, p)
+                    if a not in label or rank > label[a][2]:
+                        label[a] = (root or "Other", title if title != root else "", rank)
+                if expand and not blocked:
+                    for nid in info:
+                        if nid not in queued:
+                            queued.add(nid)
+                            pending[ex.submit(store.read_category, nid)] = nid
+            if blocked:  # let the in-flight calls finish, start none
+                for f in list(pending):
+                    f.cancel()
+    st["blocked"] = str(blocked) if blocked else None
+    return prods, label, st
+
+
+def run_once(db: sqlite3.Connection, store: AmazonNow | None = None, send=send_telegram,
+             only: list[str] | None = None) -> dict:
+    """One whole pass over the store. `only`: category ids to limit a test run to (their trees are not followed)."""
+    t0 = time.time()
+    store = store or AmazonNow()
+    stats = {"items": 0, "in_stock": 0, "deals": 0, "sent": 0, "errors": 0}
+    is_seeded = seeded(db)
+    # a first pass that would send records prices silently (no flood of old deals); a log-mode run never sends,
+    # so it lists every alert it would send instead: that is the dry run
+    silent = not is_seeded and MODE == "send"
+    if silent:
+        slog.info("az_silent_pass", why="first whole pass records deals without sending")
+    elif MODE != "send":
+        slog.info("az_dry_run", why="alerts are listed in the log as az_deal, nothing is sent")
+
+    try:
+        store.find_store()
+        if only:
+            seeds = [s for s in only if s.isdigit()]
+        else:
+            seeds = sorted(set(SEED_NODES) | store.home_nodes | store.storefront_nodes())
+    except Blocked as e:
+        slog.error("az_blocked", why=str(e) + ": run amazon_login.py again and refresh AZ_COOKIE")
+        stats["blocked"] = True
+        slog.info("az_run_done", **stats, requests=store.requests, elapsed_s=round(time.time() - t0))
+        return stats
+    slog.info("az_session", store_found=True, seeds=len(seeds), rps=1 / store.gap if store.gap else "max",
+              workers=WORKERS)
+
+    raw, label, cst = crawl(store, seeds, expand=not only)
+    stats.update({k: v for k, v in cst.items() if k != "blocked"})
+    now = time.time()
+    for asin, p in raw.items():
+        item = parse_product(p)
+        if not item:
+            continue
+        item["cat"], item["sub"] = label[asin][0], label[asin][1]
+        stats["items"] += 1
+        stats["in_stock"] += not item["outOfStock"]
+        if silent:
+            record(db, item, now)
+            mark_alerted(db, item, now)
+            continue
+        alert = should_alert(db, item)
+        record(db, item, now)
+        if alert:
+            stats["deals"] += 1
+            slog.info("az_deal", pct=item["discount"], need=needed_pct(item), price=item["price"], mrp=item["mrp"],
+                      cat=item["cat"], sub=item["sub"], brand=item["brand"], title=item["name"][:80], url=item["url"])
+            if send(message(item)):
+                mark_alerted(db, item, now)
+                stats["sent"] += 1
+            else:
+                stats["errors"] += 1
+    db.commit()
+
+    stats["requests"], stats["throttled"] = store.requests, store.throttled
+    if cst["blocked"]:
+        stats["blocked"] = True
+        slog.error("az_blocked", why=cst["blocked"] + ": run amazon_login.py again and refresh AZ_COOKIE")
+    ok = not cst["blocked"] and stats["items"] and not stats["errors"]
+    if not is_seeded and ok and not only:
+        db.execute("INSERT OR REPLACE INTO meta VALUES ('seeded', ?)", (str(int(t0)),))
+        db.commit()
+        slog.info("az_seeded", items=stats["items"])
+    slog.info("az_run_done", **stats, elapsed_s=round(time.time() - t0))
+    return stats
