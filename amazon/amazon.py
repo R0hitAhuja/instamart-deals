@@ -237,14 +237,36 @@ class AmazonNow:
         self._streak = 0
         self._local = threading.local()
         self._clients: list[httpx.Client] = []
+        # Live cookies, shared by all threads. Amazon renews its session cookies in replies (Set-Cookie); sending the
+        # saved cookie as a fixed header ignored that, which is how Zepto's copied header "froze the login token and
+        # gave 401s after ~40 min" (zepto.py). Every reply's cookies now replace the old ones, as a browser would.
+        self.jar: dict[str, str] = {}
+        for part in (cookie or "").split(";"):
+            k, eq, v = part.strip().partition("=")
+            if k and eq:
+                self.jar[k] = v
+        self.renewed: set[str] = set()  # cookie names Amazon renewed this run (names only: logs are public)
 
     def _client(self) -> httpx.Client:
         if not hasattr(self._local, "c"):
-            self._local.c = httpx.Client(headers={"user-agent": UA, "accept-language": "en-IN,en;q=0.9",
-                                                  "cookie": self.cookie}, timeout=25, follow_redirects=False)
+            self._local.c = httpx.Client(headers={"user-agent": UA, "accept-language": "en-IN,en;q=0.9"},
+                                         timeout=25, follow_redirects=False)
             with self._lock:
                 self._clients.append(self._local.c)
         return self._local.c
+
+    def _get(self, url: str, **kw) -> httpx.Response:
+        """GET with the live cookies; keeps every cookie Amazon sets in the reply (and in any redirects)."""
+        with self._lock:
+            header = "; ".join(f"{k}={v}" for k, v in self.jar.items())
+        r = self._client().get(url, headers={"cookie": header}, **kw)
+        with self._lock:
+            for resp in (*r.history, r):
+                for k, v in resp.cookies.items():
+                    if v and self.jar.get(k) != v:  # an empty value is Amazon clearing it: keep ours
+                        self.jar[k] = v
+                        self.renewed.add(k)
+        return r
 
     def close(self) -> None:
         for c in self._clients:
@@ -273,7 +295,7 @@ class AmazonNow:
         while True:
             self._slot()
             try:
-                r = self._client().get(ORIGIN + path, params=params)
+                r = self._get(ORIGIN + path, params=params)
             except httpx.HTTPError as e:
                 self._throttle(type(e).__name__)
                 continue
@@ -299,13 +321,28 @@ class AmazonNow:
             return data.get("data") or {}
 
     def find_store(self) -> str:
-        """The brandId of the dark store serving this session's address, from the Amazon Now home page."""
-        self._slot()
-        r = self._client().get(ORIGIN + "/tez/browse/home", follow_redirects=True)
-        self.requests += 1
-        ids = QCBRAND_RE.findall(r.text)
-        if not ids:
-            raise Blocked("no store on the home page (signed out, or Amazon Now does not deliver here)")
+        """The brandId of the dark store serving this session's address, from the Amazon Now home page. 18 Dec 2026:
+        one bad answer at 11 PM stopped a whole run though the same cookie still worked, so it tries 3 times."""
+        for attempt, wait_s in enumerate((10, 30, None), 1):
+            self._slot()
+            try:
+                r = self._get(ORIGIN + "/tez/browse/home", follow_redirects=True)
+            except httpx.HTTPError as e:
+                page, status = type(e).__name__, 0
+            else:
+                self.requests += 1
+                ids = QCBRAND_RE.findall(r.text)
+                if ids:
+                    break
+                t = r.text.lower()
+                page = ("bot check" if "captcha" in t else "sign-in" if "/ap/signin" in str(r.url) or "ap_email" in t
+                        else "no store")
+                status = r.status_code
+            slog.warn("az_home_retry", attempt=attempt, status=status, page=page)
+            if wait_s is None:
+                raise Blocked(f"{page} on the home page 3 times (http {status}; signed out, bot check, or Amazon Now "
+                              "does not deliver here)")
+            time.sleep(wait_s)
         self.brand_id = max(set(ids), key=ids.count)
         self.home_nodes = set(NODE_RE.findall(r.text))
         return self.brand_id
@@ -725,6 +762,7 @@ def run_once(db: sqlite3.Connection, store: AmazonNow | None = None, send=send_t
     db.commit()
 
     stats["requests"], stats["throttled"] = store.requests, store.throttled
+    stats["cookies_renewed"] = ",".join(sorted(store.renewed)) or "none"  # names only, never values
     if cst["blocked"]:
         stats["blocked"] = True
         slog.error("az_blocked", why=cst["blocked"] + ": run amazon_login.py again and refresh AZ_COOKIE")
