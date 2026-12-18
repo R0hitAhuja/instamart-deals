@@ -111,6 +111,10 @@ INFLATED_WORDS_RE = re.compile(
     r"tattoo\s+(?:templates?|stencils?)|dandiya|garba\s+sticks?|plastic\s+storage\s+containers|"
     r"fridge\s+storage\s+boxes)\b", re.I)
 FLASH_PRICE = float(os.getenv("AZ_FLASH_PRICE", "5"))  # as Zepto: an in-stock product at or under this always alerts
+# Price-history alert (user, 18 Dec 2026: "Yes" to alerting on a fall well below a product's own lowest price):
+# LOW_DROP_PCT below its lowest in-stock price, once LOW_MIN_SCANS earlier scans (12 = a day at every 2 hours) saw it.
+LOW_DROP_PCT = float(os.getenv("AZ_LOW_DROP_PCT", "40"))
+LOW_MIN_SCANS = int(os.getenv("AZ_LOW_MIN_SCANS", "12"))
 
 
 def _norm(s: str) -> str:
@@ -342,8 +346,28 @@ def db_open(path: str = DB_PATH) -> sqlite3.Connection:
         price REAL, mrp REAL, pct REAL, in_stock INTEGER,
         url TEXT, first_seen REAL, last_seen REAL,
         alerted_price REAL, alert_ts REAL)""")
+    have = {r[1] for r in db.execute("PRAGMA table_info(items)")}
+    for col, kind in (("low_price", "REAL"), ("low_ts", "REAL"), ("scans", "INTEGER DEFAULT 0")):
+        if col not in have:  # price history, added 18 Dec 2026 to databases made before it
+            db.execute(f"ALTER TABLE items ADD COLUMN {col} {kind}")
     db.execute("CREATE TABLE IF NOT EXISTS meta (k TEXT PRIMARY KEY, v TEXT)")
     return db
+
+
+def load_history(db: sqlite3.Connection, item: dict) -> None:
+    """item['low'], item['scans']: its lowest in-stock price over earlier scans, and how many scans saw it in stock."""
+    row = db.execute("SELECT low_price, scans FROM items WHERE id=?", (item["id"],)).fetchone()
+    item["low"], item["scans"] = (row[0], row[1] or 0) if row else (None, 0)
+
+
+def update_history(db: sqlite3.Connection, item: dict, now: float) -> None:
+    """After a scan: an in-stock price joins the history (lowest price, scan count); out of stock changes nothing."""
+    if item.get("outOfStock"):
+        return
+    db.execute("""UPDATE items SET scans=COALESCE(scans, 0)+1,
+                  low_ts=CASE WHEN low_price IS NULL OR ? < low_price THEN ? ELSE low_ts END,
+                  low_price=CASE WHEN low_price IS NULL OR ? < low_price THEN ? ELSE low_price END
+                  WHERE id=?""", (item["price"], now, item["price"], item["price"], item["id"]))
 
 
 def seeded(db: sqlite3.Connection) -> bool:
@@ -378,13 +402,32 @@ def is_deal(item: dict) -> bool:
     return item["discount"] >= needed_pct(item)
 
 
-def should_alert(db: sqlite3.Connection, item: dict) -> bool:
-    if not is_deal(item):
+def low_drop_pct(item: dict) -> float:
+    """How far (%) the price is below the product's lowest in-stock price from earlier scans (0 if not below)."""
+    low = item.get("low")
+    return round((low - item["price"]) / low * 100) if low and item["price"] < low else 0
+
+
+def is_price_low(item: dict) -> bool:
+    """MRPs are often made up (18 Dec 2026 price check), so this also catches a real fall: in stock, seen in stock on
+    at least LOW_MIN_SCANS earlier scans, and LOW_DROP_PCT or more below the lowest price those scans saw."""
+    if item.get("outOfStock") or (item.get("scans") or 0) < LOW_MIN_SCANS:
         return False
+    if TRINKET_RE.search(item["name"]) and item["price"] > TRINKET_MAX_PRICE:
+        return False
+    return low_drop_pct(item) >= LOW_DROP_PCT
+
+
+def should_alert(db: sqlite3.Connection, item: dict) -> str | None:
+    """Why this product alerts now ("mrp": its discount clears its bar; "low": far below its own lowest price), or
+    None. Once alerted, it alerts again only 5% under the price it alerted at."""
+    why = "mrp" if is_deal(item) else "low" if is_price_low(item) else None
+    if not why:
+        return None
     row = db.execute("SELECT alerted_price FROM items WHERE id=?", (item["id"],)).fetchone()
-    if row and row[0] is not None:
-        return item["price"] < row[0] * 0.95
-    return True
+    if row and row[0] is not None and item["price"] >= row[0] * 0.95:
+        return None
+    return why
 
 
 def record(db: sqlite3.Connection, item: dict, now: float) -> None:
@@ -413,6 +456,10 @@ def message(item: dict) -> str:
         "",
         f"{item['discount']}% Off: {item['name']}" + (f" ({item['qty']})" if item.get("qty") else ""),
         "",
+    ]
+    if low_drop_pct(item):
+        lines += [f"{low_drop_pct(item)}% below its lowest price seen before (₹{_rs(item['low'])})", ""]
+    lines += [
         f"Amazon Now ({item.get('sub') or item.get('cat') or '?'})",
         "",
         item["url"],
@@ -522,7 +569,7 @@ def run_once(db: sqlite3.Connection, store: AmazonNow | None = None, send=send_t
     """One whole pass over the store. `only`: category ids to limit a test run to (their trees are not followed)."""
     t0 = time.time()
     store = store or AmazonNow()
-    stats = {"items": 0, "in_stock": 0, "deals": 0, "sent": 0, "errors": 0}
+    stats = {"items": 0, "in_stock": 0, "deals": 0, "price_lows": 0, "sent": 0, "errors": 0}
     is_seeded = seeded(db)
     # a first pass that would send records prices silently (no flood of old deals); a log-mode run never sends,
     # so it lists every alert it would send instead: that is the dry run
@@ -557,16 +604,21 @@ def run_once(db: sqlite3.Connection, store: AmazonNow | None = None, send=send_t
         item["places"] = places.get(asin, set())
         stats["items"] += 1
         stats["in_stock"] += not item["outOfStock"]
+        load_history(db, item)
         if silent:
             record(db, item, now)
+            update_history(db, item, now)
             mark_alerted(db, item, now)
             continue
-        alert = should_alert(db, item)
+        why = should_alert(db, item)
         record(db, item, now)
-        if alert:
+        update_history(db, item, now)
+        if why:
             stats["deals"] += 1
-            slog.info("az_deal", pct=item["discount"], need=needed_pct(item), price=item["price"], mrp=item["mrp"],
-                      cat=item["cat"], sub=item["sub"], brand=item["brand"], title=item["name"][:80], url=item["url"])
+            stats["price_lows"] += why == "low"
+            slog.info("az_deal", why=why, pct=item["discount"], need=needed_pct(item), price=item["price"],
+                      mrp=item["mrp"], low=item["low"], below_low_pct=low_drop_pct(item) or None, cat=item["cat"],
+                      sub=item["sub"], brand=item["brand"], title=item["name"][:80], url=item["url"])
             if send(message(item)):
                 mark_alerted(db, item, now)
                 stats["sent"] += 1
