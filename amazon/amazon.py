@@ -674,6 +674,14 @@ def run_once(db: sqlite3.Connection, store: AmazonNow | None = None, send=send_t
     t0 = time.time()
     store = store or AmazonNow()
     stats = {"items": 0, "in_stock": 0, "deals": 0, "price_lows": 0, "sent": 0, "errors": 0}
+    if MODE == "send" and not db.execute("SELECT 1 FROM meta WHERE k='dry_run_marks_cleared'").fetchone():
+        # once: re-arm the deals the 18 Dec 2026 dry run (7:51-8:03 PM IST) marked as sent without sending, so the
+        # ones that still pass are sent now
+        n = db.execute("UPDATE items SET alerted_price=NULL, alert_ts=NULL WHERE alert_ts BETWEEN 1797603000 AND "
+                       "1797605000").rowcount
+        db.execute("INSERT OR REPLACE INTO meta VALUES ('dry_run_marks_cleared', ?)", (str(n),))
+        db.commit()
+        slog.info("az_dry_run_marks_cleared", products=n)
     is_seeded = seeded(db)
     # a first pass that would send records prices silently (no flood of old deals); a log-mode run never sends,
     # so it lists every alert it would send instead: that is the dry run
@@ -712,7 +720,10 @@ def run_once(db: sqlite3.Connection, store: AmazonNow | None = None, send=send_t
                   mrp=item["mrp"], low=item["low"], below_low_pct=low_drop_pct(item) or None, cat=item["cat"],
                   sub=item["sub"], brand=item["brand"], title=item["name"][:80], url=item["url"])
         if send(message(item, history)):
-            mark_alerted(db, item, now)
+            # 19 Dec 2026 audit: a dry run marked its 142 listed deals as sent, so 30 real ones were never sent once
+            # alerts were on. Only a real send marks a product now; a dry run just lists.
+            if MODE == "send":
+                mark_alerted(db, item, now)
             sent_now.add(item["id"])
             stats["sent"] += 1
         else:
@@ -767,7 +778,14 @@ def run_once(db: sqlite3.Connection, store: AmazonNow | None = None, send=send_t
         stats["blocked"] = True
         slog.error("az_blocked", why=cst["blocked"] + ": run amazon_login.py again and refresh AZ_COOKIE")
     ok = not cst["blocked"] and stats["items"] and not stats["errors"]
-    if not is_seeded and ok and not only:
+    if ok and not only and not stats.get("categories_failed"):
+        # a product no longer listed anywhere can't be bought: it stops counting as in stock (19 Dec 2026 audit:
+        # 137 unlisted products were still marked in stock)
+        gone = db.execute("UPDATE items SET in_stock=0 WHERE last_seen < ? AND in_stock=1", (t0,)).rowcount
+        db.commit()
+        if gone:
+            slog.info("az_unlisted", products=gone)
+    if not is_seeded and ok and not only and MODE == "send":  # a dry run is not the first pass: it marks nothing
         db.execute("INSERT OR REPLACE INTO meta VALUES ('seeded', ?)", (str(int(t0)),))
         db.commit()
         slog.info("az_seeded", items=stats["items"])
