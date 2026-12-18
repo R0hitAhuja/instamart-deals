@@ -12,7 +12,7 @@
   "Sports Zone": 90,
   "Stationery & Books": 90,
   "Sexual Wellness": 60,
-  "Fashion Store": 80,
+  "Fashion Store": 90,
   "Rice, Atta & Dal": 55,
   "Oils, Ghee & Masala": 65,
   "Oil & Ghee": 65,
@@ -43,9 +43,9 @@
   "Pet Supplies": 70,
   "Petcare & accessories": 70,
   "Paan store": 60,
-  "Home Lifestyle": 70,
+  "Home Lifestyle": 90,
   "Kitchen Utilities": 70,
-  "Hardware & Electricals": 70,
+  "Hardware & Electricals": 90,
   "Vehicle Accessories": 70
  },
  "collections": [
@@ -78,5 +78,5 @@
   "Gift Corner > Books": 90,
   "Gift Corner > Plants & Flowers": 80
  },
- "_categories_note": "18 Dec 2026, from all 5,242 in-stock products: groceries and personal care (printed MRPs, small discounts) take the top-1% discount of their category, rounded up to 5, between 50 and 70 (60 where a category has under 50 products), so real deals there alert; at 70 they almost never could. Electronics, fashion, home, hardware, toys, sports and stationery (inflated MRPs, 70% routine) keep their bars; the price-history alert covers real drops there."
+ "_categories_note": "18 Dec 2026, from all 5,242 in-stock products: groceries and personal care (printed MRPs, small discounts) take the top-1% discount of their category, rounded up to 5, between 50 and 70 (60 where a category has under 50 products), so real deals there alert; at 70 they almost never could. Electronics, fashion, home, hardware, toys, sports and stationery (inflated MRPs, 70% routine) keep their bars; the price-history alert covers real drops there. User, 18 Dec 2026: Home Lifestyle, Hardware & Electricals and Fashion Store to 90."
 }
