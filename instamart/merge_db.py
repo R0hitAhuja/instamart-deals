@@ -1,6 +1,6 @@
 """Merge the workers' databases into one file with the same layout as instamart.db.
 
-Usage: python merge_db.py OUT.db IN1.db [IN2.db ...]
+Usage: python instamart/merge_db.py OUT.db IN1.db [IN2.db ...]
 
 items: one row per product; where two workers saw it, the most recently seen row wins, and the cheapest alerted
        price from any worker is kept (so no worker's alert is lost and re-sent).

@@ -1,6 +1,6 @@
 # Multi-runner Instamart scan: each worker scans its own subcategories on its own runner (own IP),
 # so no single IP hits Swiggy's rate limit. Which worker scans what, and each subcategory's minimum % off,
-# come from thresholds.json.
+# come from instamart/thresholds.json.
 #
 # Every 30 minutes, all day, at :00 and :30 IST: GitHub's own schedule (below) has never fired for this repo, so
 # each run also starts the next one itself: the last job waits for the next :00:30/:30:30 IST and dispatches this
@@ -81,7 +81,7 @@ jobs:
           echo "No shared database yet: starting empty"
 
       - name: Scan ${{ matrix.worker }}
-        run: python -u scan.py ${{ matrix.worker }}
+        run: python -u instamart/scan.py ${{ matrix.worker }}
 
       - name: Keep the log
         if: always()
@@ -124,7 +124,7 @@ jobs:
       - name: Merge
         run: |
           ls parts/*/instamart.db
-          python merge_db.py instamart.db parts/*/instamart.db
+          python instamart/merge_db.py instamart.db parts/*/instamart.db
       - name: Replace the release file
         env:
           GH_TOKEN: ${{ github.token }}

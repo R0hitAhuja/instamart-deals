@@ -19,16 +19,17 @@ import os
 import random
 import re
 import sqlite3
+import sys
 import time
 import urllib.parse as up
 from pathlib import Path
 
-import logger as slog
+BASE = Path(__file__).resolve().parent.parent  # repo root: data/, logs/, status/, .env
+sys.path.insert(0, str(BASE / "shared"))
+import logger as slog  # noqa: E402
 
 # Playwright is used on GitHub Actions (USE_BROWSER=true); curl_cffi is the fallback for local runs.
 USE_BROWSER = os.getenv("USE_BROWSER", "").lower() in ("true", "1", "yes")
-
-BASE = Path(__file__).resolve().parent
 ORIGIN = "https://instamart.in"
 BUILD = os.getenv("IM_BUILD", "2.393.0")
 GAP_S = float(os.getenv("IM_GAP_S", "8"))

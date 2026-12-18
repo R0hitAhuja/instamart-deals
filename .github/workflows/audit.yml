@@ -1,4 +1,4 @@
-# Daily category check (audit.py): compares Instamart's categories and subcategories with thresholds.json and tells
+# Daily category check (instamart/audit.py): compares Instamart's categories and subcategories with instamart/thresholds.json and tells
 # Deal Radar about new, gone/renamed and always-failing ones. Reports only; never changes the settings.
 #
 # Started once a day at about 03:00 IST by the scan workflow's last job (GitHub's own schedule below has never fired
@@ -61,7 +61,7 @@ jobs:
           echo "runs with logs: $(ls scanlogs | wc -l)"
 
       - name: Check
-        run: python -u audit.py audit-state.json scanlogs
+        run: python -u instamart/audit.py audit-state.json scanlogs
 
       - name: Keep the findings for the next check
         run: gh release upload db-backup audit-state.json --clobber

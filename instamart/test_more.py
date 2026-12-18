@@ -19,7 +19,7 @@ import instamart  # noqa: E402
 import merge_db  # noqa: E402
 import rules  # noqa: E402
 
-BASE = Path(__file__).resolve().parent
+BASE = Path(__file__).resolve().parent.parent  # repo root
 
 
 def prod(spin, price, mrp, pod="1", instock=True, pid="P", name=None, brand="B", qty="1 pc", nanos=0, limit=2):

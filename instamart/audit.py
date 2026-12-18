@@ -8,7 +8,7 @@ Compares what Instamart shows today with thresholds.json and tells Deal Radar wh
   - categories that failed in every scan run of the last 24 hours (from the scan logs, if given)
 It only reports: thresholds.json is never changed. The first check sends the whole picture; later ones only what is new.
 
-Usage: python audit.py STATE.json [SCAN_LOGS_DIR]
+Usage: python instamart/audit.py STATE.json [SCAN_LOGS_DIR]
 """
 import glob
 import json

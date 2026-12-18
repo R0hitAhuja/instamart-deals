@@ -27,7 +27,7 @@ import time
 import traceback
 from pathlib import Path
 
-LOG_DIR = Path(os.getenv("LOG_DIR", Path(__file__).resolve().parent / "logs"))
+LOG_DIR = Path(os.getenv("LOG_DIR", Path(__file__).resolve().parent.parent / "logs"))
 WORKER = os.getenv("WORKER") or Path(sys.argv[0]).stem or "worker"
 LEVELS = ("INFO", "WARN", "ERROR")
 _lock = threading.Lock()

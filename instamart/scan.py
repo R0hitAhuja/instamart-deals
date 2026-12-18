@@ -3,7 +3,7 @@
 The workflow downloads the shared database (the db-backup release's instamart.db) before the pass and merges every
 worker's copy back into it afterwards, so a deal alerted by any worker in any earlier run is not sent again.
 
-Usage: python scan.py [worker_name]
+Usage: python instamart/scan.py [worker_name]
   worker_name  One of the workers in thresholds.json (fresh, grocery, treats, munchies, beverages, personal,
                lifestyle, household, clearance). Each scans the subcategories listed for it, at that subcategory's
                minimum % off. Omit to scan every category on one runner with the old fixed thresholds.

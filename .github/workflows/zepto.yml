@@ -4,10 +4,10 @@
 #
 # Repo settings needed (Settings -> Secrets and variables -> Actions):
 #   Secrets:   IM_PINCODE (shared with Instamart), ZP_SESSION (the Zepto login: on your PC run
-#              python zepto_login.py --saved --github <owner/repo>), IN_TELEGRAM_BOT_TOKEN, IN_TELEGRAM_CHAT_ID
+#              python zepto/zepto_login.py --saved --github <owner/repo>), IN_TELEGRAM_BOT_TOKEN, IN_TELEGRAM_CHAT_ID
 #   Variables: ZP_MODE = send to send alerts. Unset = dry run: every alert it would send is listed in the log
 #              (zp_deal lines) and nothing goes to Telegram.
-# Thresholds: zepto_thresholds.json (per category) and the brand bars in thresholds.json.
+# Thresholds: zepto/zepto_thresholds.json (per category) and the brand bars in instamart/thresholds.json.
 name: Zepto scan
 
 on:
@@ -62,7 +62,7 @@ jobs:
       - name: Scan Zepto
         env:
           ONLY: ${{ inputs.only }}
-        run: python -u zepto_scan.py $ONLY
+        run: python -u zepto/zepto_scan.py $ONLY
 
       - name: Keep the log
         if: always()

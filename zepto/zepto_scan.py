@@ -1,6 +1,6 @@
 """Run one Zepto catalogue pass, then exit.
 
-Usage: python zepto_scan.py [subcategory-slug ...]   (slugs limit a test run, e.g. chips-crisps)
+Usage: python zepto/zepto_scan.py [subcategory-slug ...]   (slugs limit a test run, e.g. chips-crisps)
 """
 import faulthandler
 import os

@@ -17,6 +17,7 @@ jobs:
       - run: pip install -r requirements.txt
       - run: python -m playwright install chromium --with-deps
       - name: One request via browser
+        working-directory: instamart
         env:
           IM_STORE_ID: ${{ secrets.IM_STORE_ID }}
           USE_BROWSER: "true"

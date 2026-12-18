@@ -2,9 +2,9 @@
 
 Opens a Chrome window on zepto.com with a fresh profile. Sign in with your phone number and OTP.
 When Zepto shows you as signed in, the login cookies are saved:
-  python zepto_login.py                 -> to ~/.zepto/session.json (local scans read it via ZP_SESSION_FILE)
-  python zepto_login.py --github OWNER/REPO  -> also into that repo's ZP_SESSION secret (via the gh CLI)
-  python zepto_login.py --saved --github OWNER/REPO  -> no sign-in: sends the login saved earlier to the secret
+  python zepto/zepto_login.py                 -> to ~/.zepto/session.json (local scans read it via ZP_SESSION_FILE)
+  python zepto/zepto_login.py --github OWNER/REPO  -> also into that repo's ZP_SESSION secret (via the gh CLI)
+  python zepto/zepto_login.py --saved --github OWNER/REPO  -> no sign-in: sends the login saved earlier to the secret
 The cookies are never printed. Anyone holding them can use your Zepto account: keep the file private.
 """
 import json

@@ -18,13 +18,16 @@ import os
 import random
 import re
 import sqlite3
+import sys
 import time
 from pathlib import Path
 from urllib.parse import parse_qs, quote_plus, unquote, urlencode, urlparse
 
-import logger as slog
+BASE = Path(__file__).resolve().parent.parent  # repo root: data/, logs/
+HERE = Path(__file__).resolve().parent
+sys.path.insert(0, str(BASE / "shared"))
+import logger as slog  # noqa: E402
 
-BASE = Path(__file__).resolve().parent
 MODE = os.getenv("ZP_MODE", os.getenv("IM_MODE", "log"))
 GAP_S = float(os.getenv("ZP_GAP_S", "3.5"))
 SEARCH_PAGES = int(os.getenv("ZP_SEARCH_PAGES", "8"))
@@ -595,12 +598,12 @@ def _load_thresholds() -> tuple[dict, float, dict, dict]:
     """Per-category % from zepto_thresholds.json; brand bars and brand price caps from Instamart's thresholds.json."""
     cats, default, brands, brand_max = {}, ALERT_PCT, {}, {}
     try:
-        z = json.loads((BASE / "zepto_thresholds.json").read_text(encoding="utf-8"))
+        z = json.loads((HERE / "zepto_thresholds.json").read_text(encoding="utf-8"))
         cats, default = z.get("categories", {}), float(z.get("default", ALERT_PCT))
     except (OSError, ValueError):
         slog.warn("zp_thresholds_missing", why=f"using {ALERT_PCT}% for every category")
     try:
-        im = json.loads((BASE / "thresholds.json").read_text(encoding="utf-8"))
+        im = json.loads((BASE / "instamart" / "thresholds.json").read_text(encoding="utf-8"))
         brands = {k.lower(): float(v) for k, v in im.get("brands", {}).items()}
         brand_max = {k.lower(): float(v) for k, v in im.get("brand_max_prices", {}).items()}
     except (OSError, ValueError):
