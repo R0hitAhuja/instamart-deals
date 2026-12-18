@@ -8,11 +8,12 @@
 #              (az_deal lines) and nothing goes to Telegram. AZ_ALERT_PCT (default 70), AZ_INFLATED_PCT (default 85),
 #              AZ_RPS (requests a second, default 2). AZ_LOW_DROP_PCT (default 40) / AZ_LOW_MIN_SCANS (default 48, a day):
 #              also alert a product this % below its own lowest in-stock price, once that many scans saw it.
+#              AZ_CHAIN = off stops each run from starting the next (see the chain job).
 name: Amazon Now scan
 
 on:
   schedule:
-    - cron: "0,30 * * * *"   # every 30 min, :00 and :30 IST too (IST is UTC+5:30), like Instamart
+    - cron: "0,30 * * * *"   # every 30 min, :00 and :30 IST too (IST is UTC+5:30), like Instamart; the chain job is the backup
   workflow_dispatch:
     inputs:
       only:
@@ -85,3 +86,31 @@ jobs:
           gh release view db-backup >/dev/null 2>&1 || gh release create db-backup --title "Database backup" \
             --notes "Shared databases, replaced after every scan."
           gh release upload db-backup data/amazon.db --clobber
+
+  # GitHub's own schedule has never fired for this repo (see scan.yml), so, as for Instamart, each run starts the next
+  # one: this job waits for the next :00:30/:30:30 IST and dispatches this workflow again. Test runs (`only`) don't.
+  # To stop the chain: set the repo variable AZ_CHAIN = off (or cancel a run while this job is waiting).
+  chain:
+    needs: scan
+    if: ${{ !cancelled() && vars.AZ_CHAIN != 'off' && (inputs.only == '' || inputs.only == null) }}
+    runs-on: ubuntu-latest
+    timeout-minutes: 40
+    permissions:
+      actions: write   # starts the next scan run
+    steps:
+      - name: Start the next run at the next half hour
+        env:
+          GH_TOKEN: ${{ github.token }}
+          GH_REPO: ${{ github.repository }}
+        run: |
+          now=$(date +%s)
+          next=$(( (now / 1800 + 1) * 1800 + 30 ))   # IST is UTC+5:30, so half hours line up
+          echo "Waiting $(( next - now ))s, until $(TZ=Asia/Kolkata date -d @$next +%H:%M:%S) IST"
+          sleep $(( next - now ))
+          others=$(gh run list -w amazon.yml -L 20 --json databaseId,status \
+            --jq "[.[] | select(.databaseId != ${{ github.run_id }}) | select(.status != \"completed\")] | length")
+          if [ "$others" -gt 0 ]; then
+            echo "Another run is already queued or running ($others): not starting a second one"
+          else
+            gh workflow run amazon.yml --ref main && echo "Next run dispatched"
+          fi
