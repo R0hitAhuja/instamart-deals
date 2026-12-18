@@ -2,17 +2,17 @@
 # Amazon Now web app's JSON API, records every product and alerts on in-stock deals. Plain HTTP, no browser.
 #
 # Repo settings needed (Settings -> Secrets and variables -> Actions):
-#   Secrets:   AZ_COOKIE: a signed-in Amazon session; set it with `python amazon_login.py --github OWNER/REPO` on
-#              your PC (amazon/amazon_login.py; the saved address picks the store). IN_TELEGRAM_BOT_TOKEN, IN_TELEGRAM_CHAT_ID (shared).
+#   Secrets:   AZ_COOKIE: a signed-in Amazon session; set it with `python amazon/amazon_login.py --github OWNER/REPO`
+#              on your PC ( the saved address picks the store). IN_TELEGRAM_BOT_TOKEN, IN_TELEGRAM_CHAT_ID (shared).
 #   Variables: AZ_MODE = send to send alerts. Unset = dry run: every alert it would send is listed in the log
 #              (az_deal lines) and nothing goes to Telegram. AZ_ALERT_PCT (default 70), AZ_INFLATED_PCT (default 85),
-#              AZ_RPS (requests a second, default 2). AZ_LOW_DROP_PCT (default 40) / AZ_LOW_MIN_SCANS (default 12):
+#              AZ_RPS (requests a second, default 2). AZ_LOW_DROP_PCT (default 40) / AZ_LOW_MIN_SCANS (default 48, a day):
 #              also alert a product this % below its own lowest in-stock price, once that many scans saw it.
 name: Amazon Now scan
 
 on:
   schedule:
-    - cron: "15 */2 * * *"   # every 2 hours
+    - cron: "0,30 * * * *"   # every 30 min, :00 and :30 IST too (IST is UTC+5:30), like Instamart
   workflow_dispatch:
     inputs:
       only:
@@ -27,7 +27,7 @@ concurrency:
 jobs:
   scan:
     runs-on: ubuntu-latest
-    timeout-minutes: 45
+    timeout-minutes: 28   # a full pass is ~12 min at 2 requests a second; ends before the next half hour
     permissions:
       contents: write      # keeps the database as a release file
     env:
@@ -38,7 +38,7 @@ jobs:
       AZ_INFLATED_PCT: ${{ vars.AZ_INFLATED_PCT || '85' }}
       AZ_RPS: ${{ vars.AZ_RPS || '2' }}
       AZ_LOW_DROP_PCT: ${{ vars.AZ_LOW_DROP_PCT || '40' }}
-      AZ_LOW_MIN_SCANS: ${{ vars.AZ_LOW_MIN_SCANS || '12' }}
+      AZ_LOW_MIN_SCANS: ${{ vars.AZ_LOW_MIN_SCANS || '48' }}
       AZ_COOKIE: ${{ secrets.AZ_COOKIE }}
       IN_TELEGRAM_BOT_TOKEN: ${{ secrets.IN_TELEGRAM_BOT_TOKEN }}
       IN_TELEGRAM_CHAT_ID: ${{ secrets.IN_TELEGRAM_CHAT_ID }}

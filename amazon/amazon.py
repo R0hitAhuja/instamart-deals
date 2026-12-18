@@ -112,9 +112,9 @@ INFLATED_WORDS_RE = re.compile(
     r"fridge\s+storage\s+boxes)\b", re.I)
 FLASH_PRICE = float(os.getenv("AZ_FLASH_PRICE", "5"))  # as Zepto: an in-stock product at or under this always alerts
 # Price-history alert (user, 18 Dec 2026: "Yes" to alerting on a fall well below a product's own lowest price):
-# LOW_DROP_PCT below its lowest in-stock price, once LOW_MIN_SCANS earlier scans (12 = a day at every 2 hours) saw it.
+# LOW_DROP_PCT below its lowest in-stock price, once LOW_MIN_SCANS earlier scans (48 = a day at every 30 min) saw it.
 LOW_DROP_PCT = float(os.getenv("AZ_LOW_DROP_PCT", "40"))
-LOW_MIN_SCANS = int(os.getenv("AZ_LOW_MIN_SCANS", "12"))
+LOW_MIN_SCANS = int(os.getenv("AZ_LOW_MIN_SCANS", "48"))
 
 
 def _norm(s: str) -> str:
