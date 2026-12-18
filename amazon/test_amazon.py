@@ -58,16 +58,31 @@ check("Home Lifestyle 89 does not", B("Unity Door Bumper", 89, {("Home Lifestyle
 check("Home Lifestyle 90 alerts", B("Unity Door Bumper", 90, {("Home Lifestyle", "Home Needs")}), True)
 check("Fashion 85 does not", B("Athco Shoes", 85, {("Fashion Store", "Shoes")}), False)
 check("Baby Care 70 alerts", B("Pampers Pants", 70, {("Baby Care", "Diapers")}), True)
-check("lowest bar wins", B("CRAE Kitchen Scale", 77, {("Electronics Store", "x"), ("Kitchen Utilities", "y")}), True)
-check("collection only -> default 70", B("Thing", 70, {("Deal Zone", "Top Deals")}), True)
+check("lowest bar wins (90 vs Kitchen 85)", B("CRAE Kitchen Scale", 86, {("Electronics Store", "x"), ("Kitchen Utilities", "y")}), True)
+check("...84 does not", B("CRAE Kitchen Scale", 84, {("Electronics Store", "x"), ("Kitchen Utilities", "y")}), False)
+check("Kitchen Utilities 84 does not", B("Cello Chopper", 84, {("Kitchen Utilities", "x")}), False)
+check("Vehicle Accessories 89 does not", B("Grand Pitstop Holder", 89, {("Vehicle Accessories", "x")}), False)
+check("Petcare & accessories 85 alerts", B("Foodie Puppies Wipes", 85, {("Petcare & accessories", "x")}), True)
+check("Pet Supplies stays 70", B("Plain Dog Food", 70, {("Pet Supplies", "Dog Food")}), True)
+check("collection only (Deal Zone) needs 85", B("Thing", 84, {("Deal Zone", "Top Deals")}), False)
+check("collection only (Deal Zone) 85 alerts", B("Thing", 85, {("Deal Zone", "Top Deals")}), True)
+check("collection only, unknown collection -> 85", B("Safari Backpack", 75, {("Travel Essentials", "Bag Packs")}), False)
+check("collection only Snacks -> 60", B("Tasty Bhujia", 60, {("Snacks", "Snacks")}), True)
+check("collection only Health Care -> 60", B("Plain Plasters", 60, {("Travel Essentials", "Health Care")}), True)
+check("collection only: lowest of its collections", B("Tasty Bhujia", 60, {("Snacks", "x"), ("Party Hub", "y")}), True)
+check("a real category beats collection-only bars", B("Tasty Bhujia", 60, {("Snacks", "x"), ("Indian Snacks", "y")}), True)
 check("no places -> default 70", B("Thing", 69, set()), False)
 check("collection sub override 90", B("Boat Cable", 80, {("Travel Essentials", "Adapter & Cables")}), False)
 check("Amazon Basics capped at 70", B("Amazon Basics Notebook", 74, {("Stationery & Books", "Notebooks")}), True)
 check("Amazon Basics 69 no", B("Amazon Basics Notebook", 69, {("Stationery & Books", "Notebooks")}), False)
-check("inflated brand needs 85", B("boAt Airdopes 141", 80, {("Kitchen Utilities", "x")}), False)
-check("imitation word needs 85", B("Imitation Necklace Set", 80, {("Kitchen Utilities", "x")}), False)
-check("pooja word needs 96", B("Desidiya String Lights", 95, {("Kitchen Utilities", "x")}), False)
-check("trinket over 15 never", B("Brass Pooja Thali", 99, {("Kitchen Utilities", "x")}, price=50), False)
+check("SFT needs 90 (Amazon-only brand bar)", B("SFT Sunflower Seeds 1 Kg", 85, {("Indian Snacks", "Seeds")}), False)
+check("SFT 90 alerts", B("SFT Sunflower Seeds 1 Kg", 90, {("Indian Snacks", "Seeds")}), True)
+check("SFT bar does not catch other words", B("Softouch Wipes", 60, {("Tissues & Napkins", "x")}), True)
+check("Instamart brand bars still load", len(a.BRAND_PCT) > 100, True)
+check("inflated brand needs 85", B("boAt Airdopes 141", 80, {("Pet Supplies", "x")}), False)
+check("imitation word needs 85", B("Imitation Necklace Set", 80, {("Pet Supplies", "x")}), False)
+check("pooja word needs 96", B("Desidiya String Lights", 95, {("Pet Supplies", "x")}), False)
+check("trinket over 15 never", B("Brass Pooja Thali", 99, {("Pet Supplies", "x")}, price=50), False)
 check("price <= 5 always", B("Parle-G Mini", 10, {("Biscuits & Bakery", "x")}, price=5), True)
 check("out of stock never", B("Amul Cheese Slices", 90, {("Dairy, Bread & Eggs", "x")}, stock=False), False)
 check("unknown new category -> 70", B("New Thing", 70, {("Brand New Category", "x")}), True)
@@ -75,10 +90,10 @@ check("unknown new category -> 70", B("New Thing", 70, {("Brand New Category", "
 # ---- 2. a whole run: early alerts, no double send, dry run, unlisted ---------------------------------------------
 print("\n== runs")
 cats = {
-    "1": ("Electronics Store", "Electronics Store", False, [P("S1", "CRAE Kitchen Scale", 23, 100)]),   # 77% off
-    "2": ("Deal Zone", "Deal Zone", False, [P("S1", "CRAE Kitchen Scale", 23, 100), P("D1", "Odd Gadget", 25, 100)]),
-    "3": ("Kitchen Utilities", "Kitchen Utilities", False, [P("S1", "CRAE Kitchen Scale", 23, 100),
-                                                              P("K1", "Cello Chopper", 25, 100)]),
+    "1": ("Electronics Store", "Electronics Store", False, [P("S1", "CRAE Kitchen Scale", 13, 100)]),   # 87% off
+    "2": ("Deal Zone", "Deal Zone", False, [P("S1", "CRAE Kitchen Scale", 13, 100), P("D1", "Odd Gadget", 13, 100)]),
+    "3": ("Kitchen Utilities", "Kitchen Utilities", False, [P("S1", "CRAE Kitchen Scale", 13, 100),
+                                                              P("K1", "Cello Chopper", 13, 100)]),
     "4": ("Dairy, Bread & Eggs", "Dairy, Bread & Eggs", False, [P("M1", "Amul Cheese Slices", 50, 100),
                                                                  P("M2", "Amul Butter", 90, 100)]),
 }
@@ -87,7 +102,7 @@ db = fresh_db()
 db.execute("INSERT INTO meta VALUES ('seeded','1')"); db.execute("INSERT INTO meta VALUES ('dry_run_marks_cleared','0')")
 st, sent = run(db, store)
 names = [t.splitlines()[2] for _, t in sent]
-check("sends scale, chopper, cheese, and the collection-only gadget (default 70)", sorted(n.split(": ", 1)[1] for n in names),
+check("sends scale, chopper, cheese, and the collection-only gadget (85)", sorted(n.split(": ", 1)[1] for n in names),
       ["Amul Cheese Slices", "CRAE Kitchen Scale", "Cello Chopper", "Odd Gadget"])
 check("each sent once", len(names), len(set(names)))
 check("butter (10% off) not sent", any("Butter" in n for n in names), False)
@@ -124,14 +139,16 @@ run(db, FakeStore(cats, ["1", "2", "3", "4"]))
 check("unlisted product no longer in stock", db.execute("select in_stock from items where id='M2'").fetchone()[0], 0)
 
 print("\n== early alert order")
-# the scale is first seen in Electronics (90): must wait until Kitchen Utilities (70) is read, never alert earlier
+# the scale is first seen in Electronics (90): must wait until Kitchen Utilities (85) is read, never alert earlier.
+# One worker, so categories finish in order (with 4 in flight the next one can finish first: a timing race, not a bug).
 cats2 = {k: (v[0], v[1], v[2], [dict(p) for p in v[3]]) for k, v in cats.items()}
 db4 = fresh_db(); db4.execute("INSERT INTO meta VALUES ('seeded','1')"); db4.execute("INSERT INTO meta VALUES ('dry_run_marks_cleared','0')")
 logged = []
-orig = a.slog.info
+orig, orig_crawl = a.slog.info, a.crawl
 a.slog.info = lambda ev, **k: (logged.append((ev, k)), orig(ev, **k))[1]
+a.crawl = lambda *x, **k: orig_crawl(*x, **{**k, "workers": 1})
 run(db4, FakeStore(cats2, ["1", "2", "3", "4"]))
-a.slog.info = orig
+a.slog.info, a.crawl = orig, orig_crawl
 order = [k.get("node") if e == "az_category" else ("DEAL " + k["title"]) for e, k in logged if e in ("az_category", "az_deal")]
 i_scale, i_kitchen = order.index("DEAL CRAE Kitchen Scale"), order.index("3")
 check("scale alerted after Kitchen Utilities is read, before the next category", i_kitchen < i_scale < order.index("4"), True)

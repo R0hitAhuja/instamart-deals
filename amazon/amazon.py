@@ -123,14 +123,18 @@ def _norm(s: str) -> str:
 
 def _load_thresholds():
     """amazon_thresholds.json (category bars) and instamart/thresholds.json's brand bars (shared with Zepto)."""
-    cats, colls, subs, default, brands, caps = {}, set(), {}, ALERT_PCT, {}, {}
+    cats, colls, subs, default, brands, caps, only = {}, set(), {}, ALERT_PCT, {}, {}, {}
+    key = lambda k: " > ".join(_norm(x) for x in k.split(">"))
+    az_brands = {}
     try:
         t = json.loads((Path(__file__).resolve().parent / "amazon_thresholds.json").read_text(encoding="utf-8"))
         default = float(t.get("default", ALERT_PCT))
         cats = {_norm(k): float(v) for k, v in t.get("categories", {}).items()}
         colls = {_norm(k) for k in t.get("collections", [])}
-        subs = {" > ".join(_norm(x) for x in k.split(">")): float(v) for k, v in t.get("subcategories", {}).items()}
+        subs = {key(k): float(v) for k, v in t.get("subcategories", {}).items()}
         caps = {_norm(k): float(v) for k, v in t.get("trusted_brands", {}).items()}
+        only = {key(k): float(v) for k, v in t.get("collection_only", {}).items()}
+        az_brands = {_norm(k): float(v) for k, v in t.get("brands", {}).items() if k.strip()}
     except (OSError, ValueError):
         slog.warn("az_thresholds_missing", why=f"using {ALERT_PCT}% for every category")
     try:
@@ -138,10 +142,12 @@ def _load_thresholds():
         brands = {_norm(k): float(v) for k, v in im.get("brands", {}).items() if k.strip()}
     except (OSError, ValueError):
         pass
-    return cats, colls, subs, default, brands, caps
+    for k, v in az_brands.items():  # Amazon-only brand bars; the higher bar wins where both lists name a brand
+        brands[k] = max(v, brands.get(k, 0.0))
+    return cats, colls, subs, default, brands, caps, only
 
 
-CAT_PCT, COLLECTIONS, SUB_PCT, DEFAULT_PCT, BRAND_PCT, TRUSTED_PCT = _load_thresholds()
+CAT_PCT, COLLECTIONS, SUB_PCT, DEFAULT_PCT, BRAND_PCT, TRUSTED_PCT, ONLY_PCT = _load_thresholds()
 
 
 class Blocked(Exception):
@@ -192,11 +198,26 @@ def _category_bars(places) -> list[float]:
     return bars
 
 
+def _collection_only_pct(places) -> float | None:
+    """The bar of a product listed only in collections: the lowest 'collection_only' bar of its collections (a
+    subcategory's bar first, then the collection's, then that section's 'default'). None when it has no places."""
+    bars = []
+    for root, title in places or ():
+        r, s = _norm(root), _norm(title)
+        if r:
+            bars.append(ONLY_PCT.get(f"{r} > {s}", ONLY_PCT.get(r, ONLY_PCT.get("default", DEFAULT_PCT))))
+    return min(bars) if bars else None
+
+
 def category_pct(places) -> float:
     """The lowest bar among the categories the product sits in. places: (top-level title, category title) pairs.
-    A collection gives no bar unless its subcategory has one; nothing to go on gives the default."""
+    A collection gives no bar unless its subcategory has one. A product listed only in collections takes their
+    'collection_only' bar; nothing to go on (or a category Amazon added since) gives the default."""
     bars = _category_bars(places)
-    return min(bars) if bars else DEFAULT_PCT
+    if bars:
+        return min(bars)
+    only = _collection_only_pct(places)
+    return DEFAULT_PCT if only is None else only
 
 
 def _amount(x) -> float | None:

@@ -41,12 +41,27 @@
   "Dishwashing Supplies": 60,
   "Tissues & Napkins": 60,
   "Pet Supplies": 70,
-  "Petcare & accessories": 70,
+  "Petcare & accessories": 85,
   "Paan store": 60,
   "Home Lifestyle": 90,
-  "Kitchen Utilities": 70,
+  "Kitchen Utilities": 85,
   "Hardware & Electricals": 90,
-  "Vehicle Accessories": 70
+  "Vehicle Accessories": 90
+ },
+ "_collection_only_note": "A product listed ONLY in collections (no real category) takes these bars, the lowest of its collections; 'Collection > Subcategory' first, then the collection, then 'default'. 19 Dec 2026: ~150 products are collection-only, nearly all bags, party, gift and home items with padded MRPs (Safari backpacks 73-75%, Glun, Frenchware, Synergy, Pure Source); the food and beauty collections keep grocery-style bars so a real deal there still alerts.",
+ "collection_only": {
+  "default": 85,
+  "Meal Store": 60,
+  "Snacks": 60,
+  "Snacks & Beverages": 60,
+  "Cooking Essentials": 60,
+  "Nutrition": 65,
+  "Beauty Essentials": 70,
+  "Travel Essentials > Health Care": 60
+ },
+ "_brands_note": "Amazon-only brand bars, on top of instamart/thresholds.json's (the higher wins). 19 Dec 2026 price check of the 49 alerts sent: SFT's 73-85% 'deals' were its everyday prices (sunflower seeds average Rs 339 against a Rs 1,955 MRP).",
+ "brands": {
+  "SFT": 90
  },
  "collections": [
   "Deal Zone",
@@ -78,5 +93,5 @@
   "Gift Corner > Books": 90,
   "Gift Corner > Plants & Flowers": 80
  },
- "_categories_note": "18 Dec 2026, from all 5,242 in-stock products: groceries and personal care (printed MRPs, small discounts) take the top-1% discount of their category, rounded up to 5, between 50 and 70 (60 where a category has under 50 products), so real deals there alert; at 70 they almost never could. Electronics, fashion, home, hardware, toys, sports and stationery (inflated MRPs, 70% routine) keep their bars; the price-history alert covers real drops there. User, 18 Dec 2026: Home Lifestyle, Hardware & Electricals and Fashion Store to 90."
+ "_categories_note": "18 Dec 2026, from all 5,242 in-stock products: groceries and personal care (printed MRPs, small discounts) take the top-1% discount of their category, rounded up to 5, between 50 and 70 (60 where a category has under 50 products), so real deals there alert; at 70 they almost never could. Electronics, fashion, home, hardware, toys, sports and stationery (inflated MRPs, 70% routine) keep their bars; the price-history alert covers real drops there. User, 18 Dec 2026: Home Lifestyle, Hardware & Electricals and Fashion Store to 90. 19 Dec 2026, after price-checking the 49 alerts sent: every grocery/personal-care bar kept (they gave all the loot: Cuticolor, Yoga Bar, Skore, Moi Soi); Kitchen Utilities and Petcare & accessories to 85 and Vehicle Accessories to 90, whose 70% alerts were all everyday prices or no-history micro-brands (Adofys, Foodie Puppies, Cello, Darkpyro, Grand Pitstop)."
 }
