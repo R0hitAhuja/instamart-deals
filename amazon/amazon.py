@@ -7,6 +7,8 @@ One pass, with a signed-in session (AZ_COOKIE, saved by amazon_login.py):
    returns that category's tree, so subcategories found there are read too: the whole tree, every run, with no
    hard-coded category list to go stale;
 4. every product is recorded once (price, MRP, pack size, stock); an in-stock one at or above its discount bar alerts.
+   Bars: amazon_thresholds.json per category (a product takes the lowest of the categories it sits in), raised by
+   brand bars (instamart/thresholds.json, shared with Zepto; jairaj26's inflated-MRP brands at 85) and keyword bars.
 
 18 Dec 2026 coverage test (509 category ids, 9,655 products): the category pages held every product Amazon search
 found in 132 keyword checks but 436 that sit in no category (pooja items, hampers...). User: "I don't think store
@@ -70,17 +72,70 @@ SEED_NODES = [
     "218833871031", "218833884031", "219564344031", "221221240031", "27060456031", "27060457031",
 ]
 
+# Brands with inflated MRPs need INFLATED_PCT: github.com/jairaj26/amazon-now-deals bot/config.py's list, matched
+# only as the brand at the start of the title. Left out on purpose: Amazon Basics (real discounts, a false positive
+# here earlier) and the common words that start ordinary titles (Exotic fruit, Wings, Cult, Quantum, Creature, Mahi).
 INFLATED_BRANDS = {b.lower() for b in [
-    "Portronics", "Hira", "Boldfit", "Ambrane", "Kuber Industries", "boAt", "Noise", "Boult Audio", "Boult",
-    "GoBoult", "Fire-Boltt", "Zebronics", "Mivi", "pTron", "Lavie", "Lavie Sport", "Desidiya", "Sehaz",
-    "Bella Vita", "Fur Jaden", "Safari", "ZOUK", "Generic", "Lifelong", "Shining Diva Fashion", "YouBella",
-    "ZENEME", "Yellow Chimes", "Sukkhi", "Zaveri Pearls", "Dennis Lingo", "Red Tape", "Bacca Bucci", "Wipro",
-    "Fybros", "Ant Esports", "Hammer", "Wings Lifestyle", "Gizmore", "Pebble", "TAGG", "Oraimo", "KareIn",
-    "Party Propz", "Dervin", "Tygot", "Superbottoms", "See Designs",
+    "Portronics", "Hira", "Boldfit", "Ambrane", "Kuber Industries", "Kuber", "Lavie", "Lavie Sport", "Desidiya",
+    "boAt", "Sehaz", "Sehaz Moods", "BELLAVITA", "Bella Vita", "pTron", "Noise", "Boult Audio", "Boult", "GOBOULT",
+    "Mivi", "Zebronics", "Fire-Boltt", "Fire Boltt", "Hammer", "Crossbeats", "Wings Lifestyle", "Gizmore", "Pebble",
+    "TAGG", "Cultsport", "Ant Esports", "Amkette", "Nu Republic", "Ubon", "VingaJoy", "Oraimo", "Dyazo", "Kratos",
+    "JioMotive", "Jio Motive", "Tygot", "Wipro", "Wipro Garnet", "Fybros", "Fur Jaden", "ZOUK", "Safari", "ADISA",
+    "Destinio", "Wooum", "LEGAL BRIBE", "F Gear", "The Clownfish", "Clownfish", "Kamiliant", "Lino Perros", "Baggit",
+    "Caprese", "Lymio", "KLOSIA", "ANNI Designer", "GRECIILOOKS", "Yashika", "Dervin", "Janasya", "Vaamsi", "Siril",
+    "GoSriKi", "Rajnandini", "Dennis Lingo", "Highlander", "Locomotive", "Ketch", "Nermosa", "Red Tape", "RedTape",
+    "Bacca Bucci", "See Designs", "Kaku Fancy Dresses", "Shining Diva Fashion", "Shining Diva", "YouBella Jewellery",
+    "YouBella", "ZENEME", "Yellow Chimes", "Sukkhi", "Zaveri Pearls", "Zaveri", "Atasi International", "Voylla",
+    "Karatcart", "I Jewels", "Total Fashion", "Stealodeal", "Billebon", "Sturlite", "Lifelong", "PrettyKrafts",
+    "House of Quirk", "Cutting EDGE", "Story@Home", "Story at Home", "Cortina", "Swayam", "Urban Space", "HOKIPO",
+    "FlyNGO", "PESCA", "Party Boomers", "Party Propz", "Boniry", "Generic", "Fitness Mantra", "BABYGO",
+    "Superbottoms", "KareIn", "Kare In", "Chokola", "Oye Happy", "Strauss",
 ]}
+# Pooja items, jewellery and the like (jairaj26's trinket list): never an alert above TRINKET_MAX_PRICE. Left out:
+# "chandan" and "holy" (Chandan soaps, Holy Basil tea are ordinary products) and "kapoor" (camphor covers it).
 TRINKET_RE = re.compile(
-    r"\b(pooja|puja|agarbatti|incense|camphor|diya|havan|dhoop|rakhi|bracelet|bangle|earrings?|brooch|"
-    r"necklace|pendant|anklet|mehendi|mehndi|tattoo|dandiya)\b", re.I)
+    r"\b(pooja|puja|agarbatti|incense|camphor|diya|havan|dhoop|cotton\s*wicks?|batti|sambrani|gopuram|mangalam|"
+    r"rakhi|rakshabandhan|rakhee|rakshasutra|lumba|raakhee|bracelet|bangle|finger\s*rings?|earrings?|cufflinks?|"
+    r"keychains?|pendant|necklace|anklet|brooch|mehendi\s*stencils?|mehndi\s*stencils?|henna\s*stencils?|"
+    r"tattoo\s*(?:stencil|template)s?|dandiya)\b", re.I)
+# jairaj26's "hidden" items (festive lights, rakhi, pooja threads...): need HIDDEN_PCT.
+HIDDEN_PCT = float(os.getenv("AZ_HIDDEN_PCT", "96"))
+HIDDEN_RE = re.compile(
+    r"\b(string\s+(?:fairy\s+)?lights?|fairy\s+lights?|rakhi(?:s)?|rakhee(?:s)?|raakhee(?:s)?|raksha\s*bandhan|"
+    r"rakshasutra|lumba|bracelets?|pooja|puja|cow[- ]?dung|cowdung|shagun|mehendi|mehndi|threads?|karwa|karva)\b",
+    re.I)
+# jairaj26's imitation / novelty words: need INFLATED_PCT.
+INFLATED_WORDS_RE = re.compile(
+    r"\b(fancy|fake|artificial|imitation|replica|brooch|(?:mehendi|mehndi|henna)\s+stencils?|"
+    r"tattoo\s+(?:templates?|stencils?)|dandiya|garba\s+sticks?|plastic\s+storage\s+containers|"
+    r"fridge\s+storage\s+boxes)\b", re.I)
+FLASH_PRICE = float(os.getenv("AZ_FLASH_PRICE", "5"))  # as Zepto: an in-stock product at or under this always alerts
+
+
+def _norm(s: str) -> str:
+    return re.sub(r"\s+", " ", (s or "").replace("’", "'").strip().lower())
+
+
+def _load_thresholds():
+    """amazon_thresholds.json (category bars) and instamart/thresholds.json's brand bars (shared with Zepto)."""
+    cats, colls, subs, default, brands = {}, set(), {}, ALERT_PCT, {}
+    try:
+        t = json.loads((Path(__file__).resolve().parent / "amazon_thresholds.json").read_text(encoding="utf-8"))
+        default = float(t.get("default", ALERT_PCT))
+        cats = {_norm(k): float(v) for k, v in t.get("categories", {}).items()}
+        colls = {_norm(k) for k in t.get("collections", [])}
+        subs = {" > ".join(_norm(x) for x in k.split(">")): float(v) for k, v in t.get("subcategories", {}).items()}
+    except (OSError, ValueError):
+        slog.warn("az_thresholds_missing", why=f"using {ALERT_PCT}% for every category")
+    try:
+        im = json.loads((BASE / "instamart" / "thresholds.json").read_text(encoding="utf-8"))
+        brands = {_norm(k): float(v) for k, v in im.get("brands", {}).items() if k.strip()}
+    except (OSError, ValueError):
+        pass
+    return cats, colls, subs, default, brands
+
+
+CAT_PCT, COLLECTIONS, SUB_PCT, DEFAULT_PCT, BRAND_PCT = _load_thresholds()
 
 
 class Blocked(Exception):
@@ -103,6 +158,34 @@ def brand_of(title: str) -> str:
 
 def is_inflated(brand: str) -> bool:
     return _clean_brand(brand).lower() in INFLATED_BRANDS
+
+
+def _starts_with_brand(title: str, key: str) -> bool:
+    t = _norm(_clean_brand(title))
+    return t == key or (t.startswith(key) and not t[len(key)].isalnum())
+
+
+def brand_pct(item: dict) -> float:
+    """The highest brand bar that applies: Instamart's brand list (the brand at the start of the title), and
+    INFLATED_PCT for the inflated-MRP brands."""
+    need = INFLATED_PCT if is_inflated(item.get("brand", "")) else 0.0
+    for key, pct in BRAND_PCT.items():
+        if pct > need and _starts_with_brand(item["name"], key):
+            need = pct
+    return need
+
+
+def category_pct(places) -> float:
+    """The lowest bar among the categories the product sits in. places: (top-level title, category title) pairs.
+    A collection gives no bar unless its subcategory has one; nothing to go on gives the default."""
+    bars = []
+    for root, title in places or ():
+        r, s = _norm(root), _norm(title)
+        if f"{r} > {s}" in SUB_PCT:
+            bars.append(SUB_PCT[f"{r} > {s}"])
+        elif r and r not in COLLECTIONS:
+            bars.append(CAT_PCT.get(r, DEFAULT_PCT))
+    return min(bars) if bars else DEFAULT_PCT
 
 
 def _amount(x) -> float | None:
@@ -266,12 +349,21 @@ def seeded(db: sqlite3.Connection) -> bool:
 
 
 def needed_pct(item: dict) -> float:
-    return max(ALERT_PCT, INFLATED_PCT) if is_inflated(item.get("brand", "")) else ALERT_PCT
+    """The % off this product needs: its category bar (lowest of its categories), raised by a brand bar, an
+    imitation/novelty word (INFLATED_PCT) or a festive/pooja word (HIDDEN_PCT)."""
+    need = max(category_pct(item.get("places")), brand_pct(item))
+    if INFLATED_WORDS_RE.search(item["name"]):
+        need = max(need, INFLATED_PCT)
+    if HIDDEN_RE.search(item["name"]):
+        need = max(need, HIDDEN_PCT)
+    return need
 
 
 def is_deal(item: dict) -> bool:
     if item.get("outOfStock"):
         return False
+    if 0 < item["price"] <= FLASH_PRICE:
+        return True
     if TRINKET_RE.search(item["name"]) and item["price"] > TRINKET_MAX_PRICE:
         return False
     if MAX_PRICE > 0 and item["price"] > MAX_PRICE:
@@ -348,11 +440,13 @@ LAST_PROGRESS = [time.time()]
 
 def crawl(store: AmazonNow, seeds: list[str], expand: bool = True, workers: int = WORKERS):
     """Read every category reachable from `seeds` (their trees too, when `expand`). Returns
-    (products by asin, label by asin, stats). A product keeps the label of a subcategory (a tree leaf) when it has
-    one, else of the first category it was seen in."""
+    (products by asin, label by asin, places by asin, stats). A product's label is a subcategory of a real
+    category when it has one (else of a collection, else the first category it was seen in); its places are every
+    category it was listed in, for its discount bar."""
     info: dict[str, tuple[str, str, bool]] = {}  # node -> (top-level title, title, is a leaf)
     prods: dict[str, dict] = {}
-    label: dict[str, tuple[str, str, int]] = {}  # asin -> (cat, sub, rank: 2 leaf, 1 tree node, 0 other)
+    label: dict[str, tuple[str, str, int]] = {}  # asin -> (cat, sub, rank: see below)
+    places: dict[str, set] = {}  # asin -> every (top-level title, category title) it was listed in
     st = {"categories": 0, "categories_empty": 0, "categories_capped": 0, "categories_failed": 0}
     queued = set(seeds)
 
@@ -396,10 +490,12 @@ def crawl(store: AmazonNow, seeds: list[str], expand: bool = True, workers: int 
                 for t in tree:
                     learn(t, (t.get("title") or "").strip())
                 root, title, leaf = info.get(node, ("", "", False))
-                rank = 2 if leaf else 1 if node in info else 0
+                # label: a subcategory of a real category beats one of a collection, which beats anything else
+                rank = (2 if leaf else 1 if node in info else 0) + (3 if _norm(root) not in COLLECTIONS else 0)
                 for p in items:
                     a = p["asin"]
                     prods.setdefault(a, p)
+                    places.setdefault(a, set()).add((root, title))
                     if a not in label or rank > label[a][2]:
                         label[a] = (root or "Other", title if title != root else "", rank)
                 if expand and not blocked:
@@ -411,7 +507,7 @@ def crawl(store: AmazonNow, seeds: list[str], expand: bool = True, workers: int 
                 for f in list(pending):
                     f.cancel()
     st["blocked"] = str(blocked) if blocked else None
-    return prods, label, st
+    return prods, label, places, st
 
 
 def run_once(db: sqlite3.Connection, store: AmazonNow | None = None, send=send_telegram,
@@ -443,7 +539,7 @@ def run_once(db: sqlite3.Connection, store: AmazonNow | None = None, send=send_t
     slog.info("az_session", store_found=True, seeds=len(seeds), rps=1 / store.gap if store.gap else "max",
               workers=WORKERS)
 
-    raw, label, cst = crawl(store, seeds, expand=not only)
+    raw, label, places, cst = crawl(store, seeds, expand=not only)
     stats.update({k: v for k, v in cst.items() if k != "blocked"})
     now = time.time()
     for asin, p in raw.items():
@@ -451,6 +547,7 @@ def run_once(db: sqlite3.Connection, store: AmazonNow | None = None, send=send_t
         if not item:
             continue
         item["cat"], item["sub"] = label[asin][0], label[asin][1]
+        item["places"] = places.get(asin, set())
         stats["items"] += 1
         stats["in_stock"] += not item["outOfStock"]
         if silent:
