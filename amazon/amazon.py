@@ -546,12 +546,19 @@ def crawl(store: AmazonNow, seeds: list[str], expand: bool = True, workers: int 
                 root, title, leaf = info.get(node, ("", "", False))
                 # label: a subcategory of a real category beats one of a collection, which beats anything else
                 rank = (2 if leaf else 1 if node in info else 0) + (3 if _norm(root) not in COLLECTIONS else 0)
+                before = len(prods)
                 for p in items:
                     a = p["asin"]
                     prods.setdefault(a, p)
                     places.setdefault(a, set()).add((root, title))
                     if a not in label or rank > label[a][2]:
                         label[a] = (root or "Other", title if title != root else "", rank)
+                # one line per category, as Instamart and Zepto log each subcategory; deals are only judged once
+                # the whole store is read (a product's bar depends on every category it is in), so they come later
+                slog.info("az_category", n=st["categories"], cat=root or "?", sub=title if title != root else "",
+                          node=node, items=len(items),
+                          in_stock=sum((p.get("availability") or {}).get("type") == "IN_STOCK" for p in items),
+                          new=len(prods) - before, total=len(prods))
                 if expand and not blocked:
                     for nid in info:
                         if nid not in queued:
