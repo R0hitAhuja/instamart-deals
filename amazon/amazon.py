@@ -7,8 +7,9 @@ One pass, with a signed-in session (AZ_COOKIE, saved by amazon_login.py):
    returns that category's tree, so subcategories found there are read too: the whole tree, every run, with no
    hard-coded category list to go stale;
 4. every product is recorded once (price, MRP, pack size, stock); an in-stock one at or above its discount bar alerts.
-   Bars: amazon_thresholds.json per category (a product takes the lowest of the categories it sits in), raised by
-   brand bars (instamart/thresholds.json, shared with Zepto; jairaj26's inflated-MRP brands at 85) and keyword bars.
+   Bars: amazon_thresholds.json per category (a product takes the lowest of the categories it sits in; a trusted
+   brand caps it), raised by brand bars (instamart/thresholds.json, shared with Zepto; jairaj26's inflated-MRP
+   brands at 85) and keyword bars.
 
 18 Dec 2026 coverage test (509 category ids, 9,655 products): the category pages held every product Amazon search
 found in 132 keyword checks but 436 that sit in no category (pooja items, hampers...). User: "I don't think store
@@ -118,13 +119,14 @@ def _norm(s: str) -> str:
 
 def _load_thresholds():
     """amazon_thresholds.json (category bars) and instamart/thresholds.json's brand bars (shared with Zepto)."""
-    cats, colls, subs, default, brands = {}, set(), {}, ALERT_PCT, {}
+    cats, colls, subs, default, brands, caps = {}, set(), {}, ALERT_PCT, {}, {}
     try:
         t = json.loads((Path(__file__).resolve().parent / "amazon_thresholds.json").read_text(encoding="utf-8"))
         default = float(t.get("default", ALERT_PCT))
         cats = {_norm(k): float(v) for k, v in t.get("categories", {}).items()}
         colls = {_norm(k) for k in t.get("collections", [])}
         subs = {" > ".join(_norm(x) for x in k.split(">")): float(v) for k, v in t.get("subcategories", {}).items()}
+        caps = {_norm(k): float(v) for k, v in t.get("trusted_brands", {}).items()}
     except (OSError, ValueError):
         slog.warn("az_thresholds_missing", why=f"using {ALERT_PCT}% for every category")
     try:
@@ -132,10 +134,10 @@ def _load_thresholds():
         brands = {_norm(k): float(v) for k, v in im.get("brands", {}).items() if k.strip()}
     except (OSError, ValueError):
         pass
-    return cats, colls, subs, default, brands
+    return cats, colls, subs, default, brands, caps
 
 
-CAT_PCT, COLLECTIONS, SUB_PCT, DEFAULT_PCT, BRAND_PCT = _load_thresholds()
+CAT_PCT, COLLECTIONS, SUB_PCT, DEFAULT_PCT, BRAND_PCT, TRUSTED_PCT = _load_thresholds()
 
 
 class Blocked(Exception):
@@ -350,8 +352,13 @@ def seeded(db: sqlite3.Connection) -> bool:
 
 def needed_pct(item: dict) -> float:
     """The % off this product needs: its category bar (lowest of its categories), raised by a brand bar, an
-    imitation/novelty word (INFLATED_PCT) or a festive/pooja word (HIDDEN_PCT)."""
-    need = max(category_pct(item.get("places")), brand_pct(item))
+    imitation/novelty word (INFLATED_PCT) or a festive/pooja word (HIDDEN_PCT). A trusted brand (real MRPs) caps
+    the category bar at its own."""
+    cat = category_pct(item.get("places"))
+    for key, pct in TRUSTED_PCT.items():
+        if _starts_with_brand(item["name"], key):
+            cat = min(cat, pct)
+    need = max(cat, brand_pct(item))
     if INFLATED_WORDS_RE.search(item["name"]):
         need = max(need, INFLATED_PCT)
     if HIDDEN_RE.search(item["name"]):

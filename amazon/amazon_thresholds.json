@@ -52,6 +52,10 @@
   "Deal Zone", "Meal Store", "Beauty Essentials", "Nutrition", "Snacks", "Snacks & Beverages", "Home Care",
   "Cooking Essentials", "Gift Corner", "Party Hub", "Travel Essentials"
  ],
+ "_trusted_note": "Brands with real MRPs: their category bar is capped at this % (brand and keyword bars still apply). 18 Dec 2026: a price check of the 39 products only the 90% bar hid found 0 loot, 7 genuine-but-modest deals (mostly Amazon Basics) and 21 inflated-MRP noise (Blaupunkt, JioTag, DearJoy...); the user kept 90% with Amazon Basics at 70.",
+ "trusted_brands": {
+  "Amazon Basics": 70
+ },
  "subcategories": {
   "Travel Essentials > Charging Essentials": 90,
   "Travel Essentials > Earphones": 90,
