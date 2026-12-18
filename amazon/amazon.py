@@ -20,6 +20,7 @@ Requests are spread evenly (AZ_RPS a second, AZ_WORKERS in flight); a throttle p
 for a gentle rate ("not to call so many requests in a minute"), so AZ_RPS defaults to 2 (~10 min for ~1,200 requests).
 Never logs the cookie, the store or the address: the repo's logs are public.
 """
+import collections
 import json
 import os
 import re
@@ -39,6 +40,8 @@ MODE = os.getenv("AZ_MODE", os.getenv("IM_MODE", "log"))
 ALERT_PCT = float(os.getenv("AZ_ALERT_PCT", "70"))
 INFLATED_PCT = float(os.getenv("AZ_INFLATED_PCT", "85"))  # bar for brands whose MRPs are inflated
 MAX_PRICE = float(os.getenv("AZ_MAX_PRICE", "0"))  # 0 = no price cap
+NEAR_PCT = float(os.getenv("AZ_NEAR_PCT", "15"))  # a near miss: in stock, within this many points under its bar
+NEAR_DAYS = 60  # near misses kept this long after last seen
 TRINKET_MAX_PRICE = float(os.getenv("AZ_TRINKET_MAX_PRICE", "15"))
 RPS = float(os.getenv("AZ_RPS", "2"))  # requests a second, spread evenly
 WORKERS = int(os.getenv("AZ_WORKERS", "4"))  # requests in flight at once
@@ -418,6 +421,12 @@ def db_open(path: str = DB_PATH) -> sqlite3.Connection:
     # in-stock products x 48 scans a day stays small
     db.execute("CREATE TABLE IF NOT EXISTS runs (id TEXT, price REAL, first_ts REAL, last_ts REAL, checks INTEGER)")
     db.execute("CREATE INDEX IF NOT EXISTS runs_id ON runs (id, last_ts)")
+    # near misses (user, 19 Dec 2026: log deals just under their bar, to set bars from evidence): one row per product
+    # and price; bar_cat is the category whose bar applied, rule what set the bar. Report: amazon/near_miss_report.py
+    db.execute("""CREATE TABLE IF NOT EXISTS near_miss (
+        id TEXT, price REAL, mrp REAL, pct REAL, need REAL, rule TEXT, bar_cat TEXT, cat TEXT, sub TEXT,
+        name TEXT, brand TEXT, url TEXT, first_ts REAL, seen INTEGER, last_ts REAL,
+        PRIMARY KEY (id, price))""")
     return db
 
 
@@ -502,6 +511,66 @@ def needed_pct(item: dict) -> float:
     if HIDDEN_RE.search(item["name"]):
         need = max(need, HIDDEN_PCT)
     return need
+
+
+def bar_source(item: dict) -> tuple[float, str, str]:
+    """(bar, rule, category) for near-miss tracking: the bar is needed_pct's, the rule is what set it ('category',
+    'collection' for a product listed only in collections, 'trusted_brand', 'brand', 'imitation_word',
+    'festive_word'), the category is the one whose bar applies (the lowest-bar one)."""
+    places = item.get("places") or set()
+    bars = []
+    for root, title in places:
+        r, s = _norm(root), _norm(title)
+        if f"{r} > {s}" in SUB_PCT:
+            bars.append((SUB_PCT[f"{r} > {s}"], f"{root} > {title}"))
+        elif r and r not in COLLECTIONS:
+            bars.append((CAT_PCT.get(r, DEFAULT_PCT), root))
+    if bars:
+        cat, where = min(bars)
+        rule = "category"
+    else:
+        only = [(ONLY_PCT.get(f"{_norm(r)} > {_norm(t)}", ONLY_PCT.get(_norm(r), ONLY_PCT.get("default", DEFAULT_PCT))),
+                 r) for r, t in places if r]
+        cat, where = min(only) if only else (DEFAULT_PCT, item.get("cat") or "")
+        rule = "collection" if only else "category"
+    for key, pct in TRUSTED_PCT.items():
+        if _starts_with_brand(item["name"], key) and pct < cat:
+            cat, rule = pct, "trusted_brand"
+    need = cat
+    b = brand_pct(item)
+    if b > need:
+        need, rule = b, "brand"
+    if INFLATED_WORDS_RE.search(item["name"]) and INFLATED_PCT > need:
+        need, rule = INFLATED_PCT, "imitation_word"
+    if HIDDEN_RE.search(item["name"]) and HIDDEN_PCT > need:
+        need, rule = HIDDEN_PCT, "festive_word"
+    return need, rule, where
+
+
+def is_near_miss(item: dict) -> bool:
+    """In stock, not a deal, and within NEAR_PCT points of its bar (trinkets over their price cap don't count: no %
+    would let them through)."""
+    if item.get("outOfStock") or item["discount"] <= 0 or is_deal(item):
+        return False
+    if TRINKET_RE.search(item["name"]) and item["price"] > TRINKET_MAX_PRICE:
+        return False
+    if MAX_PRICE > 0 and item["price"] > MAX_PRICE:
+        return False
+    return item["discount"] >= needed_pct(item) - NEAR_PCT
+
+
+def note_near_miss(db: sqlite3.Connection, item: dict, now: float) -> bool:
+    """Record a near miss once per product and price (later scans only bump last_ts/seen). True when new."""
+    need, rule, where = bar_source(item)
+    cur = db.execute("UPDATE near_miss SET last_ts=?, seen=seen+1 WHERE id=? AND price=?",
+                     (now, item["id"], item["price"]))
+    if cur.rowcount:
+        return False
+    db.execute("INSERT INTO near_miss (id, price, mrp, pct, need, rule, bar_cat, cat, sub, name, brand, url, first_ts, "
+               "seen, last_ts) VALUES (?,?,?,?,?,?,?,?,?,?,?,?,?,1,?)",
+               (item["id"], item["price"], item["mrp"], item["discount"], need, rule, where, item.get("cat") or "",
+                item.get("sub") or "", item["name"], item.get("brand") or "", item.get("url") or "", now, now))
+    return True
 
 
 def is_deal(item: dict) -> bool:
@@ -769,6 +838,7 @@ def run_once(db: sqlite3.Connection, store: AmazonNow | None = None, send=send_t
             load_history(db, item)
             alert(item, now)
 
+    near, near_cats = {"seen": 0, "new": 0}, collections.Counter()
     raw, label, places, cst = crawl(store, seeds, expand=not only, on_category=None if silent else on_category)
     stats.update({k: v for k, v in cst.items() if k != "blocked"})
     now = time.time()
@@ -788,10 +858,19 @@ def run_once(db: sqlite3.Connection, store: AmazonNow | None = None, send=send_t
             continue
         if asin not in sent_now:  # a last check with every category known (also retries a send that failed)
             alert(item, now)
+        if not only and is_near_miss(item):
+            near["seen"] += 1
+            if note_near_miss(db, item, now):
+                near["new"] += 1
+                near_cats[bar_source(item)[2]] += 1
         record(db, item, now)
         update_history(db, item, now)
     prune_history(db, now)
+    db.execute("DELETE FROM near_miss WHERE last_ts < ?", (now - NEAR_DAYS * 86400,))
     db.commit()
+    if not silent and not only:
+        slog.info("az_near_miss_summary", new=near["new"], in_stock_now=near["seen"], within_pct=NEAR_PCT,
+                  by_category=",".join(f"{c}:{n}" for c, n in near_cats.most_common(12)) or "none")
 
     stats["requests"], stats["throttled"] = store.requests, store.throttled
     stats["cookies_renewed"] = ",".join(sorted(store.renewed)) or "none"  # names only, never values
