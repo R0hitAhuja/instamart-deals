@@ -587,7 +587,59 @@ def db_open(path: str = DB_PATH) -> sqlite3.Connection:
     if "sub" not in {r[1] for r in db.execute("PRAGMA table_info(items)")}:
         db.execute("ALTER TABLE items ADD COLUMN sub TEXT")
     db.execute("CREATE TABLE IF NOT EXISTS meta (k TEXT PRIMARY KEY, v TEXT)")
+    # Price history as in instamart.py: one row per stretch at the same price. A new table starts from each item's
+    # last price seen, the only past price the items table holds.
+    if not db.execute("SELECT 1 FROM sqlite_master WHERE type='table' AND name='runs'").fetchone():
+        db.execute("CREATE TABLE runs (id TEXT, price REAL, first_ts REAL, last_ts REAL, checks INTEGER)")
+        db.execute("INSERT INTO runs SELECT id, price, last_seen, last_seen, 1 FROM items WHERE price > 0 AND last_seen")
+    db.execute("CREATE INDEX IF NOT EXISTS runs_id ON runs (id, last_ts)")
+    db.commit()
     return db
+
+
+HISTORY_DAYS = 30
+
+
+def _ago(seconds: float) -> str:
+    if seconds < 3600:
+        return f"{max(1, int(seconds // 60))}m ago"
+    if seconds < 86400:
+        return f"{int(seconds // 3600)}h ago"
+    return f"{int(seconds // 86400)}d ago"
+
+
+def record_price(db: sqlite3.Connection, pid: str, price: float, now: float) -> None:
+    """Extend the current same-price stretch, or start a new one when the price changed."""
+    row = db.execute("SELECT rowid, price FROM runs WHERE id=? ORDER BY last_ts DESC LIMIT 1", (pid,)).fetchone()
+    if row and abs(row[1] - price) < 0.005:
+        db.execute("UPDATE runs SET last_ts=?, checks=checks+1 WHERE rowid=?", (now, row[0]))
+    else:
+        db.execute("INSERT INTO runs VALUES (?,?,?,?,1)", (pid, price, now, now))
+
+
+def prune_history(db: sqlite3.Connection, now: float) -> None:
+    db.execute("DELETE FROM runs WHERE last_ts < ?", (now - HISTORY_DAYS * 86400,))
+
+
+def history_line(db: sqlite3.Connection, pid: str, now: float, current: float, runs: int = 4) -> str:
+    """Same wording as instamart.history_line: 'Previous: 349 (until 1h ago) | 30d low 299 / high 390 (42 checks)',
+    or 'Same price since 3d ago · before: ...'. Empty for a product never seen before."""
+    rows = db.execute("SELECT price, first_ts, last_ts, checks FROM runs WHERE id=? AND last_ts>=? AND last_ts<? "
+                      "ORDER BY last_ts", (pid, now - HISTORY_DAYS * 86400, now)).fetchall()
+    if not rows:
+        return ""
+    steps = [[p, a, b] for p, a, b, _ in rows]
+    prices = [p for p, *_ in rows]
+    tail = f"{HISTORY_DAYS}d low {_rs(min(prices))} / high {_rs(max(prices))} ({sum(r[3] for r in rows)} checks)"
+    if abs(steps[-1][0] - current) < 0.005:
+        since = steps.pop()[1]
+        head = f"Same price since {_ago(now - since)}" + ("" if steps else " (all checks)")
+        if not steps:
+            return f"{head} | {tail}"
+        prev = ", ".join(f"{_rs(p)} (until {_ago(now - b)})" for p, _, b in reversed(steps[-(runs - 1):]))
+        return f"{head} · before: {prev} | {tail}"
+    prev = ", ".join(f"{_rs(p)} (until {_ago(now - b)})" for p, _, b in reversed(steps[-runs:]))
+    return f"Previous: {prev} | {tail}"
 
 
 def seeded(db: sqlite3.Connection) -> bool:
@@ -658,7 +710,7 @@ def _rs(x: float) -> str:
     return f"{x:,.0f}" if x == int(x) else f"{x:,.2f}"
 
 
-def message(item: dict) -> str:
+def message(item: dict, history: str = "") -> str:
     brand = item.get("brand") or item["name"].split()[0]
     name = item["name"] + (f" [ {item['qty']} ]" if item.get("qty") else "")
     where = item.get("sub") or item.get("cat") or "?"
@@ -667,8 +719,10 @@ def message(item: dict) -> str:
         "",
         f"{item['discount']}% Off: {name}",
         "",
-        f"Zepto ({where})",
     ]
+    if history:
+        lines += [history, ""]
+    lines += [f"Zepto ({where})"]
     if item.get("url"):
         lines += ["", item["url"]]
     return "\n".join(lines)
@@ -725,6 +779,7 @@ def run_once(db: sqlite3.Connection, browser: ZeptoBrowser | None = None, send=s
     elif MODE != "send":
         slog.info("zp_dry_run", why="alerts are listed in the log as zp_deal, nothing is sent")
 
+    prune_history(db, t0)
     subs = browser.subcategories()
     if only:
         subs = {k: v for k, v in subs.items() if v[1] in only}
@@ -741,16 +796,19 @@ def run_once(db: sqlite3.Connection, browser: ZeptoBrowser | None = None, send=s
             now = time.time()
             if silent:
                 record(db, p, now)
+                record_price(db, p["id"], p["price"], now)
                 mark_alerted(db, p, now)
                 continue
             alert = should_alert(db, p)
+            history = history_line(db, p["id"], now, p["price"]) if alert else ""
             record(db, p, now)
+            record_price(db, p["id"], p["price"], now)
             if alert:
                 new_deals += 1
                 stats["deals"] += 1
                 slog.info("zp_deal", pct=p["discount"], need=needed_pct(p), price=p["price"], mrp=p["mrp"],
-                          cat=p["cat"], brand=p.get("brand", ""), title=p["name"][:80], url=p["url"])
-                if send(message(p)):
+                          cat=p["cat"], brand=p.get("brand", ""), title=p["name"][:80], history=history, url=p["url"])
+                if send(message(p, history)):
                     mark_alerted(db, p, now)
                     stats["sent"] += 1
                 else:
