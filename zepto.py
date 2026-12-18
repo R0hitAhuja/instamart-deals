@@ -31,6 +31,7 @@ SEARCH_PAGES = int(os.getenv("ZP_SEARCH_PAGES", "8"))
 PAGE_CAP = 32
 PAGE_GAP_S = float(os.getenv("ZP_PAGE_GAP_S", "3.5"))  # between paging calls (1.3/s got 429s)
 RATE_WAITS_S = (60, 120)  # on 429: wait, retry the same page; still 429 after both -> stop the run
+NET_RETRY_WAITS_S = (5, 15)  # on a timeout or dropped connection: wait, retry the same page
 ALERT_PCT = float(os.getenv("ZP_ALERT_PCT", "50"))
 MAX_PRICE = float(os.getenv("ZP_MAX_PRICE", "0"))  # 0 = no price cap: alert on discount only
 FLASH_PRICE = float(os.getenv("ZP_FLASH_PRICE", "5"))
@@ -452,6 +453,15 @@ class ZeptoBrowser:
                 self._page.wait_for_timeout(1200)
         return False
 
+    def _get_page(self, target: str, headers: dict, page: int):
+        for wait in NET_RETRY_WAITS_S:
+            try:
+                return self._page.request.get(target, headers=headers, timeout=30000)
+            except Exception as e:
+                slog.warn("zp_page_retry", page=page, wait_s=wait, error=_clean_error(e))
+                time.sleep(wait)
+        return self._page.request.get(target, headers=headers, timeout=30000)
+
     def read_all_pages(self, path: str, cid: str, scid: str, max_pages: int = 40) -> list[dict] | None:
         """Signed in: every product of a subcategory, by asking for page after page as the app does."""
         if not self._sub_call and not self._learn_sub_call(path):
@@ -469,13 +479,13 @@ class ZeptoBrowser:
             if n:
                 time.sleep(PAGE_GAP_S * random.uniform(0.8, 1.2))
             target = f"{base.scheme}://{base.netloc}{base.path}?{urlencode(params)}"
-            r = self._page.request.get(target, headers=headers, timeout=30000)
+            r = self._get_page(target, headers, n)
             for wait in RATE_WAITS_S:
                 if r.status != 429:
                     break
                 slog.warn("zp_rate_limited", page=n, wait_s=wait)
                 time.sleep(wait)
-                r = self._page.request.get(target, headers=headers, timeout=30000)
+                r = self._get_page(target, headers, n)
             if r.status == 429:
                 raise RateLimited(path)
             if r.status == 401 and not renewed:
@@ -486,7 +496,7 @@ class ZeptoBrowser:
                 if not self._learn_sub_call(path):
                     return None
                 headers = {**self._sub_call[1], **self._store_headers()}
-                r = self._page.request.get(target, headers=headers, timeout=30000)
+                r = self._get_page(target, headers, n)
             if r.status != 200:
                 slog.warn("zp_page_status", status=r.status, page=n)
                 if n == 0:
