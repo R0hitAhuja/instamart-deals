@@ -163,6 +163,33 @@ class Repeats(unittest.TestCase):
         it["in"] = False
         self.assertFalse(instamart.should_alert(self.db, it))
 
+    def test_sibling_variant_at_higher_price_does_not_realert_cheaper_pack(self):
+        single = item("NOICE Fresh Besan Ladoo", 29, 109, qty="100 g", spin="ONE", ppid="P1", thr=70)
+        double = item("NOICE Fresh Besan Ladoo", 58, 218, qty="100 g", spin="TWO", ppid="P1", thr=70)
+        instamart.record(self.db, single, 1000)
+        instamart.mark_alerted(self.db, single, 1000)
+        instamart.record(self.db, double, 1007)
+        instamart.mark_alerted(self.db, double, 1007)  # newer alert_ts on higher-priced pack
+        self.assertFalse(instamart.should_alert(self.db, single))
+
+    def test_comeback_after_price_rise_alerts_once(self):
+        it = item("Plain tee", 100, 1000, spin="S1", thr=89)
+        instamart.record(self.db, it, 1000)
+        instamart.record_price(self.db, "S1", 100, 1000)
+        instamart.mark_alerted(self.db, it, 1000)
+        instamart.record_price(self.db, "S1", 120, 2000)  # deal ended (up 20%)
+        self.assertTrue(instamart.should_alert(self.db, it))
+        instamart.mark_alerted(self.db, it, 3000)
+        self.assertFalse(instamart.should_alert(self.db, it))  # must not repeat after re-alert
+
+    def test_unalerted_variant_does_not_trigger_deal_ended_from_sibling(self):
+        a = item("Plain tee", 100, 1000, spin="A", ppid="P1", thr=89)
+        b = item("Plain tee", 100, 1000, spin="B", ppid="P1", thr=89)
+        instamart.record(self.db, a, 1000)
+        instamart.mark_alerted(self.db, a, 1000)
+        instamart.record_price(self.db, "B", 150, 2000)
+        self.assertFalse(instamart.should_alert(self.db, b))
+
 
 class Merge(unittest.TestCase):
     def worker_db(self, path, alerted):
@@ -185,6 +212,23 @@ class Merge(unittest.TestCase):
             merge_db.merge(out, order)
             db = sqlite3.connect(out)
             self.assertEqual(db.execute("SELECT alerted_price, last_seen FROM items").fetchone(), (100.0, 2000.0), order)
+            db.close()
+
+    def test_same_price_realert_keeps_latest_alert_ts_in_any_order(self):
+        tmp = tempfile.mkdtemp()
+        old_db, new_db = os.path.join(tmp, "old.db"), os.path.join(tmp, "new.db")
+        for path, ts in ((old_db, 1000), (new_db, 3000)):
+            db = instamart.db_open(path)
+            it = item("Plain tee", 100, 1000, thr=89, spin="S1")
+            instamart.record(db, it, ts)
+            instamart.mark_alerted(db, it, ts)
+            db.commit()
+            db.close()
+        for order in ([old_db, new_db], [new_db, old_db]):
+            out = os.path.join(tmp, "out.db")
+            merge_db.merge(out, order)
+            db = sqlite3.connect(out)
+            self.assertEqual(db.execute("SELECT alerted_price, alert_ts FROM items").fetchone(), (100.0, 3000.0), order)
             db.close()
 
     def test_old_layout_input(self):

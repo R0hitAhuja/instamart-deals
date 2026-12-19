@@ -2,8 +2,8 @@
 
 Usage: python instamart/merge_db.py OUT.db IN1.db [IN2.db ...]
 
-items: one row per product; where two workers saw it, the most recently seen row wins, and the cheapest alerted
-       price from any worker is kept (so no worker's alert is lost and re-sent).
+items: one row per product; where two workers saw it, the most recently seen row wins, and the latest alert
+       (breaking ties by cheapest alerted price) is kept so re-alert timestamps are not lost.
 runs:  price history from every worker; a stretch several workers extended keeps its latest end.
 meta:  'seeded' is kept if any worker was seeded.
 """
@@ -29,14 +29,22 @@ def merge(out: str, inputs: list[str]) -> dict:
                        cat=excluded.cat, sub=excluded.sub, price=excluded.price, mrp=excluded.mrp, pct=excluded.pct,
                        in_stock=excluded.in_stock, last_seen=excluded.last_seen, ckey=excluded.ckey
                        WHERE excluded.last_seen > items.last_seen""")
-        # ...but every worker's alerts count, whichever order the files come in: keep the cheapest alerted price.
+        # ...but every worker's alerts count, whichever order the files come in: keep the latest alert (so a
+        # same-price re-alert advances alert_ts instead of reverting to an older timestamp), breaking ties by the
+        # cheapest alerted price.
         db.execute(f"""UPDATE items SET
                        low=MIN(COALESCE(items.low, s.low), COALESCE(s.low, items.low)),
                        first_seen=MIN(items.first_seen, s.first_seen),
-                       alert_ts=CASE WHEN s.alerted_price IS NOT NULL AND (items.alerted_price IS NULL OR s.alerted_price < items.alerted_price)
+                       alert_ts=CASE WHEN s.alerted_price IS NOT NULL AND (
+                                         items.alerted_price IS NULL
+                                         OR COALESCE(s.alert_ts, 0) > COALESCE(items.alert_ts, 0)
+                                         OR (COALESCE(s.alert_ts, 0) = COALESCE(items.alert_ts, 0) AND s.alerted_price < items.alerted_price))
                                      THEN s.alert_ts ELSE items.alert_ts END,
-                       alerted_price=CASE WHEN s.alerted_price IS NOT NULL AND (items.alerted_price IS NULL OR s.alerted_price < items.alerted_price)
-                                     THEN s.alerted_price ELSE items.alerted_price END
+                       alerted_price=CASE WHEN s.alerted_price IS NOT NULL AND (
+                                              items.alerted_price IS NULL
+                                              OR COALESCE(s.alert_ts, 0) > COALESCE(items.alert_ts, 0)
+                                              OR (COALESCE(s.alert_ts, 0) = COALESCE(items.alert_ts, 0) AND s.alerted_price < items.alerted_price))
+                                          THEN s.alerted_price ELSE items.alerted_price END
                        FROM {src}.items s WHERE s.spin=items.spin""")
         # Price history: the same stretch extended by several workers keeps its latest end and most checks.
         db.execute(f"""UPDATE runs SET last_ts=MAX(runs.last_ts, r.last_ts), checks=MAX(runs.checks, r.checks)
