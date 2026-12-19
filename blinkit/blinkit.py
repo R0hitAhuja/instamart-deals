@@ -26,7 +26,7 @@ import logger as slog  # noqa: E402
 
 MODE = os.getenv("BL_MODE", "log")
 USE_BROWSER = os.getenv("BL_USE_BROWSER", "true").lower() in ("true", "1", "yes")
-GAP_S = float(os.getenv("BL_GAP_S", "0.5"))
+GAP_S = float(os.getenv("BL_GAP_S", "1.2"))
 PAGES = int(os.getenv("BL_MAX_PAGES", os.getenv("BL_PAGES", "10")))
 STOP_MARGIN = float(os.getenv("BL_STOP_MARGIN", "5"))
 PAGE_LIMIT = int(os.getenv("BL_LIMIT", "15"))
