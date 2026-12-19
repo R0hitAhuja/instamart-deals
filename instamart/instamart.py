@@ -702,7 +702,7 @@ def should_alert(db: sqlite3.Connection, it: dict) -> bool:
     """A deal is sent once per product, counting all its sizes and colours together, and again when the price is
     DROP_AGAIN_PCT lower than the cheapest price already alerted for it (or than the last alert), or when the deal
     ended in between: seen DROP_AGAIN_PCT above the last alerted price since that alert (user, 19 Dec: a deal that
-    comes back at the same price after going up should alert again)."""
+    comes back at the same price after going up should alert again). Never above the last alerted price."""
     import rules
     if not it["in"] or alert_block(it):
         return False
@@ -718,7 +718,7 @@ def should_alert(db: sqlite3.Connection, it: dict) -> bool:
                       "ORDER BY alert_ts DESC LIMIT 1", key).fetchone()
     if it["price"] <= last[0] * cut:
         return True
-    return deal_ended(db, it["spin"], last[0], last[1] or 0)
+    return it["price"] <= last[0] + 0.005 and deal_ended(db, it["spin"], last[0], last[1] or 0)
 
 
 def deal_ended(db: sqlite3.Connection, spin: str, alerted: float, alert_ts: float) -> bool:

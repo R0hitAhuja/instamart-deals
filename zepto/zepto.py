@@ -692,6 +692,8 @@ def should_alert(db: sqlite3.Connection, item: dict) -> bool:
         return True
     if item["price"] < row[0] * 0.95:
         return True
+    if item["price"] > row[0] + 0.005:
+        return False  # never above the price already alerted
     return db.execute("SELECT 1 FROM runs WHERE id=? AND last_ts>? AND price>=? LIMIT 1",
                       (item["id"], row[1] or 0, row[0] * 1.05)).fetchone() is not None
 
