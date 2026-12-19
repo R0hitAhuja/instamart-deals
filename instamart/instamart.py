@@ -864,7 +864,7 @@ def run_once(db: sqlite3.Connection, client: Client | None = None, send=send_tel
             record(db, it, t0)
             record_price(db, it["spin"], it["price"], now)
             if reason:
-                mark_alerted(db, it, t0)
+                mark_alerted(db, it, now)
                 slog.info("device_alert", kind=kind, reason=reason, spin=it["spin"], price=it["price"],
                           usual=usual, title=it["name"][:60])
                 db.commit()
@@ -875,13 +875,13 @@ def run_once(db: sqlite3.Connection, client: Client | None = None, send=send_tel
         record_price(db, it["spin"], it["price"], now)
         if alert and silent:
             n["silent"] += 1
-            mark_alerted(db, it, t0)
+            mark_alerted(db, it, now)
             slog.info("seeded", spin=it["spin"], pct=it["pct"], price=it["price"], mrp=it["mrp"], title=it["name"][:60])
         elif alert:
             n["alerts"] += 1
             if send(message(it, sid, history)):
                 n["sent"] += 1
-                mark_alerted(db, it, t0)
+                mark_alerted(db, it, now)
                 slog.info("alert", spin=it["spin"], pct=it["pct"], price=it["price"], mrp=it["mrp"],
                           after_s=round(time.time() - t0), title=it["name"][:60])
             db.commit()

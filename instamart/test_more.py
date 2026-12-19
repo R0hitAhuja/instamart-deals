@@ -341,6 +341,18 @@ class WholeRun(unittest.TestCase):
         self.run_with([item("A", 5, 100)])
         self.assertEqual(len(self.sent), 1)
 
+    def test_alert_ts_is_actual_check_time_not_run_start(self):
+        """If another worker saw a higher price at t0+180s and this worker alerted at t0+300s, alert_ts must be
+        t0+300s so the next run does not falsely think the deal ended during the same pass."""
+        self.seed()
+        times = iter([10000.0, 10300.0, 10301.0, 10302.0])
+        with mock.patch.object(instamart.time, "time", side_effect=lambda: next(times, 10302.0)):
+            self.run_with([item("A", 5, 100)])
+        alert_ts = self.db.execute("SELECT alert_ts FROM items WHERE spin='A'").fetchone()[0]
+        self.assertEqual(alert_ts, 10300.0)
+        instamart.record_price(self.db, "A", 100.0, 10180.0)  # seen higher earlier in the same run
+        self.assertFalse(instamart.should_alert(self.db, item("A", 5, 100)))
+
     def test_failed_send_retried_next_run(self):
         self.seed()
         self.ok = False
