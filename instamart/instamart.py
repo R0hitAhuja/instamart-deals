@@ -699,14 +699,32 @@ def alert_block(it: dict) -> str:
 
 
 def should_alert(db: sqlite3.Connection, it: dict) -> bool:
-    """A deal is sent once per product, counting all its sizes and colours together, and again only when the price
-    is DROP_AGAIN_PCT lower than the cheapest price already alerted for it."""
+    """A deal is sent once per product, counting all its sizes and colours together, and again when the price is
+    DROP_AGAIN_PCT lower than the cheapest price already alerted for it (or than the last alert), or when the deal
+    ended in between: seen DROP_AGAIN_PCT above the last alerted price since that alert (user, 19 Dec: a deal that
+    comes back at the same price after going up should alert again)."""
     import rules
     if not it["in"] or alert_block(it):
         return False
-    row = db.execute("SELECT MIN(alerted_price) FROM items WHERE alerted_price IS NOT NULL AND (spin=? OR ckey=?)",
-                     (it["spin"], rules.variant_key(it))).fetchone()
-    return not row or row[0] is None or it["price"] <= row[0] * (1 - DROP_AGAIN_PCT / 100)
+    key = (it["spin"], rules.variant_key(it))
+    low = db.execute("SELECT MIN(alerted_price) FROM items WHERE alerted_price IS NOT NULL AND (spin=? OR ckey=?)",
+                     key).fetchone()
+    if not low or low[0] is None:
+        return True
+    cut = 1 - DROP_AGAIN_PCT / 100
+    if it["price"] <= low[0] * cut:
+        return True
+    last = db.execute("SELECT alerted_price, alert_ts FROM items WHERE alerted_price IS NOT NULL AND (spin=? OR ckey=?) "
+                      "ORDER BY alert_ts DESC LIMIT 1", key).fetchone()
+    if it["price"] <= last[0] * cut:
+        return True
+    return deal_ended(db, it["spin"], last[0], last[1] or 0)
+
+
+def deal_ended(db: sqlite3.Connection, spin: str, alerted: float, alert_ts: float) -> bool:
+    """Seen DROP_AGAIN_PCT or more above the alerted price after that alert."""
+    return db.execute("SELECT 1 FROM runs WHERE spin=? AND last_ts>? AND price>=? LIMIT 1",
+                      (spin, alert_ts, alerted * (1 + DROP_AGAIN_PCT / 100))).fetchone() is not None
 
 
 def device_alert(db: sqlite3.Connection, it: dict, now: float) -> tuple[str, float]:

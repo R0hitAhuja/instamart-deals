@@ -685,10 +685,15 @@ def is_deal(item: dict) -> bool:
 def should_alert(db: sqlite3.Connection, item: dict) -> bool:
     if not is_deal(item):
         return False
-    row = db.execute("SELECT alerted_price FROM items WHERE id=?", (item["id"],)).fetchone()
-    if row and row[0] is not None:
-        return item["price"] < row[0] * 0.95
-    return True
+    """Again after an alert when 5% cheaper, or when the deal ended in between: seen 5% above the alerted price
+    since that alert (user, 19 Dec: a deal that comes back at the same price after going up should alert again)."""
+    row = db.execute("SELECT alerted_price, alert_ts FROM items WHERE id=?", (item["id"],)).fetchone()
+    if not row or row[0] is None:
+        return True
+    if item["price"] < row[0] * 0.95:
+        return True
+    return db.execute("SELECT 1 FROM runs WHERE id=? AND last_ts>? AND price>=? LIMIT 1",
+                      (item["id"], row[1] or 0, row[0] * 1.05)).fetchone() is not None
 
 
 def record(db: sqlite3.Connection, item: dict, now: float) -> None:
