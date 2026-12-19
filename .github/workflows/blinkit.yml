@@ -1,0 +1,82 @@
+# Blinkit catalogue scan (manual test first — no schedule/chain until ubuntu-latest is verified).
+# Uses Playwright Chrome/Chromium with in-page fetch() (no login required), matching instamart.py.
+#
+# Reuses existing repo secrets: IM_LAT, IM_LNG, IN_TELEGRAM_BOT_TOKEN, IN_TELEGRAM_CHAT_ID
+# Optional secret: BLINKIT_COOKIE
+# Optional variable: BL_MODE = send (defaults to 'log' dry run: lists bl_deal, never marks or seeds)
+name: Blinkit scan
+
+on:
+  workflow_dispatch:
+    inputs:
+      only:
+        description: "Test run: category/subcat slugs (e.g. bath-body). Empty = full 306-subcategory scan."
+        type: string
+        default: ""
+
+concurrency:
+  group: blinkit-scan
+  cancel-in-progress: false
+
+jobs:
+  scan:
+    runs-on: ubuntu-latest
+    timeout-minutes: 30
+    permissions:
+      contents: write
+    env:
+      TZ: Asia/Kolkata
+      WORKER: blinkit
+      BL_MODE: ${{ vars.BL_MODE || 'log' }}
+      BL_USE_BROWSER: "true"
+      BL_GAP_S: "1.0"
+      BLINKIT_LAT: ${{ secrets.IM_LAT }}
+      BLINKIT_LON: ${{ secrets.IM_LNG }}
+      BLINKIT_COOKIE: ${{ secrets.BLINKIT_COOKIE }}
+      IN_TELEGRAM_BOT_TOKEN: ${{ secrets.IN_TELEGRAM_BOT_TOKEN }}
+      IN_TELEGRAM_CHAT_ID: ${{ secrets.IN_TELEGRAM_CHAT_ID }}
+    steps:
+      - uses: actions/checkout@v4
+      - uses: actions/setup-python@v5
+        with:
+          python-version: "3.12"
+          cache: pip
+      - run: pip install -r requirements.txt
+      - name: Install Chromium for Playwright
+        run: python -m playwright install chromium --with-deps
+
+      - name: Download Blinkit database
+        env:
+          GH_TOKEN: ${{ github.token }}
+        run: |
+          mkdir -p data
+          if gh release download db-backup -p blinkit.db -D data --clobber -R "${{ github.repository }}"; then
+            ls -l data/blinkit.db
+          elif gh release view db-backup -R "${{ github.repository }}" --json assets --jq '.assets[].name' | grep -qx blinkit.db; then
+            echo "::error::blinkit.db exists but could not be downloaded: not scanning"; exit 1
+          else
+            echo "No Blinkit database yet: starting empty"
+          fi
+
+      - name: Scan Blinkit
+        env:
+          ONLY: ${{ inputs.only }}
+        run: python -u blinkit/blinkit_scan.py $ONLY
+
+      - name: Keep the log
+        if: always()
+        uses: actions/upload-artifact@v4
+        with:
+          name: blinkit-log-${{ github.run_id }}-${{ github.run_attempt }}
+          path: logs/
+          retention-days: 7
+          if-no-files-found: ignore
+
+      - name: Keep the database
+        if: success() && env.BL_MODE == 'send' && (inputs.only == '' || inputs.only == null)
+        env:
+          GH_TOKEN: ${{ github.token }}
+        run: |
+          gh release view db-backup >/dev/null 2>&1 || gh release create db-backup --title "Database backup" \
+            --notes "Shared databases, replaced after every scan."
+          gh release upload db-backup data/blinkit.db --clobber
